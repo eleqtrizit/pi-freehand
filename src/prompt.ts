@@ -1,31 +1,40 @@
 /**
- * The Freehand runtime prompt: a short, purely descriptive description of the
- * runtime. No rules, no workflows, no reminders. The model decides everything
- * else (Freehand design, microsoft/FreeHand).
+ * pi-freehand's prompt guidance: replaces pi's built-in guideline bullets in
+ * the system prompt <rules> section on every run. The rest of pi's prompt
+ * stays: preamble, tool list, docs, project context (AGENTS.md), and skills.
+ *
+ * The guidance states the tool reality: one shell tool for the platform, file
+ * work through shell commands, the compact tool with model-authored
+ * summarizer instructions, the per-result status line, the per-run meter, and
+ * the overflow behavior.
  */
 
 /** Template pieces filled in with runtime facts at each run. */
 export interface RuntimeFacts {
-  /** Working directory the agent runs in. */
-  cwd: string;
   /** ISO date of the run, shown so the model knows "today". */
   date: string;
-  /** Host platform, for example "darwin". */
+  /** Host platform, for example "darwin" or "win32". */
   platform: string;
+  /** Name of the shell tool on this platform: "bash" or "PowerShell". */
+  shellName: string;
 }
 
 /**
- * Builds the descriptive runtime prompt (~200 words). Every sentence states a
- * fact about the runtime; none instructs the model how to work.
+ * Builds the guideline bullets that replace pi's defaults in <rules>.
+ * Written as facts and abilities, not workflow prescriptions. `cliGuidelines`
+ * carries the auto-detected CLI bullets (rg over grep, and so on).
  */
-export function buildRuntimePrompt(facts: RuntimeFacts): string {
-  return `You are an agent working in a shell on the user's machine. The working directory is ${facts.cwd}. Today is ${facts.date} (platform: ${facts.platform}).
-
-Your interface is a single bash tool. It runs any command you choose and returns the combined output, the exit status, and, with each result, a note of how long the command ran and how full the context window is. Each call accepts an optional timeout in seconds. Long jobs can run detached by launching them with nohup into a log file and polling the log afterwards.
-
-After each turn, a meter reports your context size relative to the model's window, how much of the prompt was served from cache, the session's cost so far, and the elapsed time.
-
-You manage your own context. The compact tool condenses earlier history into a summary and keeps your recent messages; when it runs, you are asked to write the summarizer's instructions yourself, and the summary then replaces what was summarized. The session stores only the summary, never those instructions. If the context ever grows past what the window fits, the runtime compacts from the last point that still fit and the interrupted work resumes there.
-
-Everything else is yours to decide: how to approach the task, which commands to run, how long to wait, and what to remember.`;
+export function buildPromptGuidelines(facts: RuntimeFacts, cliGuidelines: string[] = []): string[] {
+  return [
+    `Today is ${facts.date} (platform: ${facts.platform})`,
+    `${facts.shellName} is your one shell tool. Use shell commands for all file work: reading, editing, listing, and searching (for example cat, sed, ls, rg)`,
+    ...cliGuidelines,
+    `Every ${facts.shellName} result ends with a "[command took Ns; context N% of window]" line`,
+    "Set the timeout in seconds on shell calls that might run long; detached jobs run via nohup into a log file",
+    "Tools from MCP servers and other extensions (for example web search) are active as declared and are not managed by pi-freehand",
+    "The compact tool condenses earlier history into a summary and keeps recent messages; you write the summarizer instructions yourself in a separate call, and they are used once and never stored",
+    "If the context ever exceeds the window, the runtime compacts from the last point that fit and the interrupted work resumes there",
+    "After each turn you receive a [meter] line with context size, cached share, estimated cost, and elapsed time",
+    "Manage your own context: call compact when you judge the history heavier than the work in front of you needs",
+  ];
 }

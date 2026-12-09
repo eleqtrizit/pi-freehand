@@ -10,12 +10,42 @@ Use it with a frontier model. The extension removes the scaffolding that helps w
 pi install https://github.com/eleqtrizit/pi-freehand
 ```
 
-> **Warning:** Loading this extension disables every tool except `bash` and `compact`, including read, edit, write, search tools, skills' tools, and MCP tools. It also replaces pi's full system prompt, dropping AGENTS.md guidance, skill listings, and runtime rules from the model's context. The model must do everything through the shell that the harness normally does for it. Disable the extension to restore the normal loadout and prompt.
+> **Warning:** Loading this extension disables pi's file tools. The model reads, edits, and searches files through `bash` shell commands instead. Everything else stays as pi configures it. Disable the extension to restore the normal loadout.
+
+### What stays available and what gets disabled
+
+Available (with the Quickstart install active):
+
+| Stays available                                        | Notes                                                                                             |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `bash`                                                 | The one shell tool on macOS and Linux; model-set timeouts, per-result status line                 |
+| `powershell`                                           | The one shell tool on Windows, in bash's place: only one of the two shells is ever active         |
+| `compact`                                              | Model-authored compaction                                                                         |
+| MCP and other-extension tools (for example web search) | Stay active, including ones you install later                                                     |
+| Your AGENTS.md guidance                                | Stays in the system prompt's project context                                                      |
+| Skills                                                 | Stays listed and invocable                                                                        |
+| pi's prompt structure (preamble, tool list, docs)      | Keeps its shape, but pi's guideline bullets are replaced with pi-freehand's tool-reality guidance |
+| The per-run meter and overflow recovery                | Extension features                                                                                |
+
+Disabled on every platform:
+
+| Disabled                   | The model uses instead                                        |
+| -------------------------- | ------------------------------------------------------------- |
+| `read`                     | Shell commands (`cat`, `sed`)                                 |
+| `edit`                     | Shell commands (`sed`, heredocs, patch tools)                 |
+| `write`                    | Shell redirection                                             |
+| `grep`                     | `rg` / `grep` in the shell                                    |
+| `find`                     | `find` / `fdfind` in the shell                                |
+| `ls`                       | `ls` in the shell                                             |
+| The other platform's shell | The platform's own shell stays; only one shell tool is active |
+
+pi 1.8.0 ships no web-search tool of its own; if you add one through an MCP server, it stays active. Skills whose instructions assume the disabled file tools (for example, a skill that says "use the read tool") still load, but the model substitutes shell commands for those steps.
 
 ## What it does
 
-- **One bash tool.** Registers pi's built-in `bash` under its own name (real renderer, model-set timeouts, output truncation) and deactivates every other tool. Every result ends with a status line: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &`.
-- **A descriptive runtime prompt.** Replaces pi's full system prompt with about 200 words of runtime facts: the working directory, the date, the bash tool, the meter, and the compact tool. No rules, workflows, or reminders.
+- **One platform shell tool.** Registers pi's built-in shell (bash on macOS and Linux; PowerShell on Windows) under its own name (real renderer, model-set timeouts, output truncation) and disables pi's file tools (`read`, `edit`, `write`, `grep`, `find`, `ls`) plus the other platform's shell at session start. Everything else stays active, including MCP servers' and other extensions' tools. Every shell result ends with a status line: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &`.
+- **Our own prompt guidance.** Pi's built-in guideline bullets in the system prompt's `<rules>` section are replaced with pi-freehand's tool-reality guidance: shell-first file work, the compact tool and its never-stored instructions, the status line, the meter, and overflow behavior. The rest of pi's prompt keeps its shape: preamble, tool list, docs pointer, your AGENTS.md, and skills.
+- **Auto-detected CLI guidance.** At session start the extension scans PATH for preferred CLIs and names the winners in the prompt: `rg` over `grep`, `fd` or `fdfind` over `find`, plus presence bullets for `jq`, `yq`, `sd`, and `tree` when installed.
 - **A per-run meter.** After each settled run, the model receives a `[meter]` message: context tokens out of the window, the last request's token split with the cached share, an estimated cost, and elapsed time.
 - **Model-authored compaction.** The `compact` tool takes no parameters. When compaction runs (from the tool, `/compact`, the context threshold, or overflow recovery), the model is asked in a throwaway side call to write the summarizer instructions from its own history. A second side call runs those instructions over the history and produces the summary. On any side-call failure, pi's default compaction runs instead.
 

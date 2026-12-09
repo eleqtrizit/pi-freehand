@@ -1,19 +1,20 @@
 # pi-freehand
 
-A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) inside the pi harness: one bash tool, a descriptive ~200-word runtime prompt, a per-run meter, and model-authored compaction whose prompt is never stored in session history. TypeScript; pi 1.8.0+ loads it via jiti, so there is no build step.
+A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) inside the pi harness: one platform shell tool, pi-freehand's own prompt guidance in place of pi's guideline bullets, a per-run meter, and model-authored compaction whose prompt is never stored in session history. TypeScript; pi 1.8.0+ loads it via jiti, so there is no build step.
 
 ## Entry Points and Glossary
 
-| Path                  | Role                                                                      |
-| --------------------- | ------------------------------------------------------------------------- |
-| `extensions/index.ts` | Extension entry point: tool registration, prompt replacement, hook wiring |
-| `src/prompt.ts`       | The descriptive runtime prompt builder                                    |
-| `src/bash.ts`         | bash tool wrapper: appends a wall-time and context-percentage status line |
-| `src/compact-tool.ts` | The parameter-free compact tool and its deferred, awaited trigger         |
-| `src/compaction.ts`   | The two model side calls and the `session_before_compact` hook            |
-| `src/meter.ts`        | The per-run meter (context, cached share, estimated cost, elapsed)        |
-| `tests/`              | Vitest suites, one per module                                             |
-| `docs/spikes.md`      | Source-verified pi 1.8.0 runtime facts and live proof runs                |
+| Path                  | Role                                                                        |
+| --------------------- | --------------------------------------------------------------------------- |
+| `extensions/index.ts` | Extension entry point: tool registration, guidance replacement, hook wiring |
+| `src/prompt.ts`       | The tool-reality guidance bullets that replace pi's prompt guidelines       |
+| `src/cli-tools.ts`    | PATH scan for preferred CLIs (rg, fd, jq, yq, sd, tree) and their bullets   |
+| `src/shell.ts`        | Platform shell wrapper: status line appended to every result                |
+| `src/compact-tool.ts` | The parameter-free compact tool and its deferred, awaited trigger           |
+| `src/compaction.ts`   | The two model side calls and the `session_before_compact` hook              |
+| `src/meter.ts`        | The per-run meter (context, cached share, estimated cost, elapsed)          |
+| `tests/`              | Vitest suites, one per module                                               |
+| `docs/spikes.md`      | Source-verified pi 1.8.0 runtime facts and live proof runs                  |
 
 Import names: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, `typebox`. The `@mariozechner/*` and `@sinclair/typebox` names are obsolete.
 
@@ -39,7 +40,8 @@ git config core.hooksPath .githooks
 - **Prompt-never-stored:** the compaction prompt the model authors exists only inside the two side calls in `src/compaction.ts`. It must never become a tool argument, session entry, returned message, or log line. `tests/compaction.test.ts` enforces this; keep it enforced.
 - **The compact tool defers:** `ctx.compact()` aborts the current agent operation, so nothing may call it from inside a tool `execute()` or a mid-run event. The trigger lives in the `agent_settled` handler and awaits completion (printer modes otherwise exit mid-compaction).
 - **Side-call window safety:** on overflow, the full live context no longer fits the window. Side calls carry only `messagesToSummarize`, `turnPrefixMessages`, and `previousSummary` from the preparation. Never add the kept tail.
-- **Descriptive prompt:** `src/prompt.ts` states runtime facts only; no rules, workflows, or reminders.
+- **Own prompt guidance:** `before_agent_start` replaces `systemPromptOptions.promptGuidelines` with `src/prompt.ts` guidance and clears `toolGuidelines`. Pi's prompt keeps the rest of its structure (AGENTS.md project context, skills, docs, tool list). Do not return a full `systemPrompt` replacement: that deletes the project context.
+- **Denylist, not allowlist:** at `session_start` the extension removes `read`, `edit`, `write`, `grep`, `find`, `ls`, and the non-platform shell (`powershell` except on Windows, where `bash` is removed instead) from the active set. Everything else (the platform shell, compact, MCP tools such as web search, other extensions' tools) stays active. Do not switch back to an allowlist: it silently disables tools from other sources.
 - `pi.setActiveTools()` and other action methods cannot run during extension load; do them in `session_start` or later.
 
 ## Code Rules

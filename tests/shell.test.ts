@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { buildCommandStatus, registerBashTool } from "../src/bash.ts";
+import { buildCommandStatus, platformShellTool, registerShellTool } from "../src/shell.ts";
 
 function fakePi() {
   const tools: ToolDefinition[] = [];
@@ -15,7 +15,6 @@ function fakePi() {
 function toolCtx(contextPercent: number | null) {
   return {
     getContextUsage: () => ({ tokens: 1, contextWindow: 2, percent: contextPercent }),
-    // The local shell backend reads these to expose PI_* env vars.
     model: { provider: "test", id: "test-model" },
     thinkingLevel: "low",
     sessionManager: {
@@ -51,12 +50,16 @@ describe("buildCommandStatus", () => {
   });
 });
 
-describe("registerBashTool", () => {
-  it("keeps the built-in name while appending the status line to real results", async () => {
+describe("registerShellTool", () => {
+  it("registers the platform shell under its built-in name", () => {
     const pi = fakePi();
-    registerBashTool(pi.api, process.cwd());
-    expect(pi.tools.map((t) => t.name)).toEqual(["bash"]);
+    registerShellTool(pi.api, process.cwd());
+    expect(pi.tools.map((t) => t.name)).toEqual([platformShellTool()]);
+  });
 
+  it("appends the status line to real results", async () => {
+    const pi = fakePi();
+    registerShellTool(pi.api, process.cwd());
     const result = await runTool(pi.tools[0], "echo hello", 50);
     const text = result.content[0].text ?? "";
     expect(text).toContain("hello");
@@ -65,7 +68,7 @@ describe("registerBashTool", () => {
 
   it("appends the status line to failing commands too, keeping isError", async () => {
     const pi = fakePi();
-    registerBashTool(pi.api, process.cwd());
+    registerShellTool(pi.api, process.cwd());
     const result = await runTool(pi.tools[0], "exit 3", 10);
     expect(result.isError).toBe(true);
     const text = result.content.find((b) => b.type === "text")?.text ?? "";

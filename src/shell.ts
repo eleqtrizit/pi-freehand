@@ -1,10 +1,15 @@
-import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  createBashToolDefinition,
+  createPowerShellToolDefinition,
+  type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
 
 /**
- * The single execution tool: pi's own bash tool definition, registered under its
- * built-in name so it inherits the real renderer, result shape, truncation and
- * model-set timeout handling. Freehand's "one bash tool" needs no second
- * implementation; the value is in what surrounds it (the descriptive prompt,
+ * The single execution tool: pi's own shell tool for the platform, registered
+ * under its built-in name so it inherits the real renderer, result shape,
+ * truncation, and model-set timeout handling. On Windows that is PowerShell;
+ * everywhere else it is bash. Freehand's "one shell tool" needs no second
+ * implementation; the value is in what surrounds it (the prompt guidance,
  * tool activation, and model-authored compaction).
  *
  * Detached jobs need no dedicated parameter: pi's shell backend spawns each
@@ -16,6 +21,11 @@ import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-
  *
  *   [command took 3.2s; context 42% of window]
  */
+
+/** The shell tool name for the current platform. */
+export function platformShellTool(): "bash" | "powershell" {
+  return process.platform === "win32" ? "powershell" : "bash";
+}
 
 /** Formats the per-call status line the model reads. */
 export function buildCommandStatus(
@@ -40,10 +50,12 @@ function appendToText(content: { type: string; text?: string }[], addition: stri
   }
 }
 
-export function registerBashTool(pi: ExtensionAPI, cwd: string): void {
-  const definition = createBashToolDefinition(cwd);
+/** Wraps a shell tool definition so every result carries the status line. */
+function withStatusLine(
+  definition: ReturnType<typeof createBashToolDefinition>,
+): ReturnType<typeof createBashToolDefinition> {
   const inner = definition.execute.bind(definition);
-  pi.registerTool({
+  return {
     ...definition,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const result = await inner(toolCallId, params, signal, onUpdate, ctx);
@@ -55,5 +67,10 @@ export function registerBashTool(pi: ExtensionAPI, cwd: string): void {
       );
       return result;
     },
-  });
+  };
+}
+
+export function registerShellTool(pi: ExtensionAPI, cwd: string): void {
+  const definition = process.platform === "win32" ? createPowerShellToolDefinition(cwd) : createBashToolDefinition(cwd);
+  pi.registerTool(withStatusLine(definition));
 }

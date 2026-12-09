@@ -31,6 +31,7 @@ export function registerCompactTool(pi: ExtensionAPI): void {
       "Condense earlier session history into a summary, keeping recent messages. " +
       "You will be asked to write the summarizer instructions yourself when it runs; " +
       "they are used once and never stored. Runs after the current turn settles.",
+    promptSnippet: "Condense earlier history into a summary whose summarizer instructions you write yourself",
     parameters: Type.Object({}),
     async execute() {
       compactRequested = true;
