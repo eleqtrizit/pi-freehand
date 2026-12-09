@@ -1,0 +1,56 @@
+{
+  "name": "pi-freehand",
+  "version": "0.1.0",
+  "description": "A Freehand-style pi extension: one bash tool, a descriptive runtime prompt, a per-turn meter, and model-authored compaction whose prompt is never stored in session history.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YOUR_USERNAME/pi-freehand.git"
+  },
+  "author": "Your Name",
+  "license": "MIT",
+  "keywords": [
+    "pi-package"
+  ],
+  "main": "extensions/index.ts",
+  "files": [
+    "extensions",
+    "skills",
+    "src",
+    "package.json",
+    "README.md"
+  ],
+  "scripts": {
+    "format": "biome check --write .",
+    "lint": "npm run lint:format && npm run lint:biome && npm run lint:types && npm run lint:dead-code",
+    "lint:format": "biome format .",
+    "lint:biome": "biome lint .",
+    "lint:types": "tsc --noEmit",
+    "lint:dead-code": "knip",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=1.8.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@types/node": "^25.3.3",
+    "knip": "^6.55.0",
+    "rust-just": "^1.59.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "pi": {
+    "image": "https://raw.githubusercontent.com/YOUR_USERNAME/pi-freehand/main/extension-icon.png",
+    "extensions": [
+      "extensions/index.ts"
+    ],
+    "skills": [
+      "skills"
+    ]
+  }
+}
