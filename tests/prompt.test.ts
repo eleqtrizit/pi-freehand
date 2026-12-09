@@ -14,22 +14,26 @@ describe("buildPromptGuidelines", () => {
     expect(guidelines.some((rule) => rule.includes("darwin"))).toBe(true);
   });
 
-  it("names the platform shell and points file work at shell commands", () => {
-    const guidelines = buildPromptGuidelines(FACTS);
-    expect(guidelines.some((rule) => rule.includes("bash is your one shell tool"))).toBe(true);
-    expect(guidelines.some((rule) => rule.includes("shell commands for all file work"))).toBe(true);
+  it("names the platform shell and points file work at POSIX shell examples on Unix", () => {
+    const guidelines = buildPromptGuidelines(FACTS).join("\n");
+    expect(guidelines).toContain("bash is your one shell tool");
+    expect(guidelines).toContain("shell commands for all file work");
+    expect(guidelines).toContain("nohup");
   });
 
-  it("guidance works for the Windows shell naming", () => {
-    const guidelines = buildPromptGuidelines({ ...FACTS, platform: "win32", shellName: "PowerShell" });
-    expect(guidelines.some((rule) => rule.includes("PowerShell is your one shell tool"))).toBe(true);
+  it("uses PowerShell commands and detach guidance on Windows", () => {
+    const guidelines = buildPromptGuidelines({ ...FACTS, platform: "win32", shellName: "PowerShell" }).join("\n");
+    expect(guidelines).toContain("PowerShell is your one shell tool");
+    expect(guidelines).toContain("Get-Content");
+    expect(guidelines).toContain("Start-Process");
+    expect(guidelines).not.toContain("nohup");
   });
 
-  it("describes the compact tool, its never-stored instructions, and the meter", () => {
+  it("describes the compact tool, its never-stored instructions, and the per-run meter", () => {
     const guidelines = buildPromptGuidelines(FACTS).join("\n");
     expect(guidelines).toContain("compact tool condenses earlier history");
     expect(guidelines).toContain("never stored");
-    expect(guidelines).toContain("[meter]");
+    expect(guidelines).toContain("After each run you receive a [meter] line");
     expect(guidelines).toContain("[command took");
   });
 

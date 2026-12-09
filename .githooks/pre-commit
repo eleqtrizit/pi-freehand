@@ -7,6 +7,4 @@ if [ -f "Justfile" ] || [ -f "justfile" ]; then
   fi
   echo "just not on PATH; using npx just (bundled via the rust-just devDependency)"
   exec npx just lint
-elif [ -f "Makefile" ]; then
-  exec make lint
 fi

@@ -1,94 +1,203 @@
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import {
+  type BashToolDetails,
+  type ContextUsage,
+  createBashToolDefinition,
+  createPowerShellToolDefinition,
+  type ExtensionAPI,
+  type ExtensionToolContext,
+  type ToolResultEvent,
+  type ToolResultEventResult,
+} from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { buildCommandStatus, platformShellTool, registerShellTool } from "../src/shell.ts";
+import { buildCommandStatus, platformShellTool, registerShellStatusLine, withStatusLineContent } from "../src/shell.ts";
+
+type ToolResultHandler = (
+  event: ToolResultEvent,
+  ctx: { getContextUsage: () => ContextUsage | undefined },
+) => ToolResultEventResult | undefined;
 
 function fakePi() {
-  const tools: ToolDefinition[] = [];
+  const handlers: Record<string, ToolResultHandler[]> = {};
   const api = {
-    registerTool: (definition: ToolDefinition) => {
-      tools.push(definition);
+    on: (event: string, handler: ToolResultHandler) => {
+      handlers[event] ??= [];
+      handlers[event].push(handler);
     },
   } as unknown as ExtensionAPI;
-  return { api, tools };
+  return { api, handlers };
 }
 
-function toolCtx(contextPercent: number | null) {
+function makeToolCtx(contextUsage: ContextUsage | undefined): ExtensionToolContext {
   return {
-    getContextUsage: () => ({ tokens: 1, contextWindow: 2, percent: contextPercent }),
+    getContextUsage: () => contextUsage,
     model: { provider: "test", id: "test-model" },
     thinkingLevel: "low",
     sessionManager: {
       getSessionId: () => "test-session",
       getSessionFile: () => "/tmp/session.jsonl",
     },
-  };
+  } as unknown as ExtensionToolContext;
 }
 
-async function runTool(tool: ToolDefinition, command: string, contextPercent: number | null) {
-  return await (
-    tool as {
-      execute: (
-        toolCallId: string,
-        params: { command: string },
-        signal: AbortSignal,
-        onUpdate: unknown,
-        ctx: unknown,
-      ) => Promise<{ content: { type: string; text?: string }[]; isError?: boolean }>;
-    }
-  ).execute("call-1", { command }, new AbortController().signal, undefined, toolCtx(contextPercent));
-}
-
-describe("buildCommandStatus", () => {
-  it("states wall time and context percentage", () => {
-    expect(buildCommandStatus(3.24, 41.8)).toBe("[command took 3.2s; context 42% of window]");
-  });
-
-  it("handles unknown wall time and post-compaction context", () => {
-    expect(buildCommandStatus(undefined, null)).toBe(
-      "[command took unknown time; context unknown (right after compaction)]",
-    );
+describe("platformShellTool", () => {
+  it("selects powershell on win32 and bash on POSIX", () => {
+    expect(platformShellTool("win32")).toBe("powershell");
+    expect(platformShellTool("linux")).toBe("bash");
+    expect(platformShellTool("darwin")).toBe("bash");
   });
 });
 
-describe("registerShellTool", () => {
-  it("registers the platform shell under its built-in name", () => {
-    const pi = fakePi();
-    registerShellTool(pi.api, process.cwd(), () => true);
-    expect(pi.tools.map((t) => t.name)).toEqual([platformShellTool()]);
+describe("buildCommandStatus", () => {
+  it("states wall time and context percentage", () => {
+    expect(buildCommandStatus(3.24, { tokens: 84, contextWindow: 200, percent: 41.8 })).toBe(
+      "[command took 3.2s; context 42% of window]",
+    );
   });
 
-  it("appends the status line to real results", async () => {
+  it("handles unknown wall time and post-compaction context", () => {
+    expect(buildCommandStatus(undefined, { tokens: null, contextWindow: 200_000, percent: null })).toBe(
+      "[command took unknown time; context unknown (right after compaction)]",
+    );
+  });
+
+  it("distinguishes missing context usage from post-compaction state", () => {
+    expect(buildCommandStatus(1.5, undefined)).toBe("[command took 1.5s; context window unknown]");
+  });
+});
+
+describe("withStatusLineContent", () => {
+  it("inserts the status line before a trailing truncation footer so pi's TUI deduplication still works", () => {
+    const fullOutputPath = "/tmp/pi-bash-abc.log";
+    const original: (TextContent | ImageContent)[] = [
+      {
+        type: "text",
+        text: `line 99\nline 100\n\n[Showing lines 99-100 of 100. Full output: ${fullOutputPath}]`,
+      },
+    ];
+    const details: BashToolDetails = {
+      truncation: {
+        content: "line 99\nline 100",
+        truncated: true,
+        truncatedBy: "lines",
+        totalLines: 100,
+        totalBytes: 2000,
+        outputLines: 2,
+        outputBytes: 40,
+        lastLinePartial: false,
+        firstLineExceedsLimit: false,
+        maxLines: 2000,
+        maxBytes: 51200,
+      },
+      fullOutputPath,
+    };
+
+    const updated = withStatusLineContent(original, "[command took 0.4s; context 25% of window]", details);
+    const text = (updated[0] as TextContent).text;
+    expect(text).toBe(
+      `line 99\nline 100\n\n[command took 0.4s; context 25% of window]\n\n[Showing lines 99-100 of 100. Full output: ${fullOutputPath}]`,
+    );
+    expect((original[0] as TextContent).text).not.toContain("[command took");
+  });
+
+  it("prepends a text block when content has no text blocks", () => {
+    const image: ImageContent = { type: "image", data: "abc", mimeType: "image/png" };
+    const updated = withStatusLineContent([image], "[command took 0.1s; context 10% of window]");
+    expect(updated).toEqual([{ type: "text", text: "[command took 0.1s; context 10% of window]" }, image]);
+  });
+
+  it("avoids leading blank lines when the first text block is empty", () => {
+    const updated = withStatusLineContent([{ type: "text", text: "" }], "[command took 0.1s; context 10% of window]");
+    expect(updated).toEqual([{ type: "text", text: "[command took 0.1s; context 10% of window]" }]);
+  });
+});
+
+describe("registerShellStatusLine", () => {
+  it("appends the status line to real shell tool output and preserves structuredContent", async () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd(), () => true);
-    const result = await runTool(pi.tools[0], "echo hello", 50);
-    const text = result.content[0].text ?? "";
+    const shellName = platformShellTool();
+    registerShellStatusLine(pi.api, () => true, shellName);
+
+    const definition =
+      shellName === "powershell"
+        ? createPowerShellToolDefinition(process.cwd())
+        : createBashToolDefinition(process.cwd());
+    const usage: ContextUsage = { tokens: 100, contextWindow: 200, percent: 50 };
+    const ctx = makeToolCtx(usage);
+    const raw = await definition.execute(
+      "call-1",
+      { command: "echo hello" },
+      new AbortController().signal,
+      undefined,
+      ctx,
+    );
+
+    const event = {
+      type: "tool_result",
+      toolName: shellName,
+      toolCallId: "call-1",
+      input: { command: "echo hello" },
+      content: raw.content,
+      details: raw.details,
+      structuredContent: raw.structuredContent,
+      isError: false,
+    } as unknown as ToolResultEvent;
+
+    const hookResult = pi.handlers.tool_result[0](event, ctx);
+    const text = (hookResult?.content?.[0] as TextContent | undefined)?.text ?? "";
     expect(text).toContain("hello");
     expect(text).toMatch(/\[command took \d+\.\d+s; context 50% of window\]$/);
+    expect(hookResult?.structuredContent).toEqual(raw.structuredContent);
   });
 
-  it("appends the status line to failing commands too, keeping isError", async () => {
+  it("appends the status line to failing shell commands too", async () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd(), () => true);
-    const result = await runTool(pi.tools[0], "exit 3", 10);
-    expect(result.isError).toBe(true);
-    const text = result.content.find((b) => b.type === "text")?.text ?? "";
+    const shellName = platformShellTool();
+    registerShellStatusLine(pi.api, () => true, shellName);
+
+    const definition =
+      shellName === "powershell"
+        ? createPowerShellToolDefinition(process.cwd())
+        : createBashToolDefinition(process.cwd());
+    const ctx = makeToolCtx({ tokens: 10, contextWindow: 100, percent: 10 });
+    const raw = await definition.execute("call-2", { command: "exit 3" }, new AbortController().signal, undefined, ctx);
+
+    const event = {
+      type: "tool_result",
+      toolName: shellName,
+      toolCallId: "call-2",
+      input: { command: "exit 3" },
+      content: raw.content,
+      details: raw.details,
+      structuredContent: raw.structuredContent,
+      isError: true,
+    } as unknown as ToolResultEvent;
+
+    const hookResult = pi.handlers.tool_result[0](event, ctx);
+    const text = (hookResult?.content?.find((b) => b.type === "text") as TextContent | undefined)?.text ?? "";
     expect(text).toContain("Command exited with code 3");
     expect(text).toMatch(/\[command took \d+\.\d+s; context 10% of window\]$/);
   });
 
-  it("skips the status line when pi-freehand is disabled", async () => {
+  it("returns undefined when disabled or for non-shell tools", () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd(), () => false);
-    const result = await runTool(pi.tools[0], "echo hello", 50);
-    expect(result.content[0].text).toBe("hello\n");
-  });
+    registerShellStatusLine(pi.api, () => false, "bash");
+    const ctx = makeToolCtx({ tokens: 50, contextWindow: 100, percent: 50 });
+    const bashEvent = {
+      type: "tool_result",
+      toolName: "bash",
+      toolCallId: "call-3",
+      input: { command: "echo hi" },
+      content: [{ type: "text", text: "hi\n" }],
+      details: undefined,
+      structuredContent: { wall_time_seconds: 0.2 },
+      isError: false,
+    } as unknown as ToolResultEvent;
+    expect(pi.handlers.tool_result[0](bashEvent, ctx)).toBeUndefined();
 
-  it("never produces the string 'undefined' when a text block has no text", async () => {
-    const pi = fakePi();
-    registerShellTool(pi.api, process.cwd(), () => true);
-    const result = await runTool(pi.tools[0], "printf ''", 50);
-    const text = result.content.find((b) => b.type === "text")?.text ?? "";
-    expect(text).not.toContain("undefined");
-    expect(text).toMatch(/\[command took \d+\.\d+s; context 50% of window\]$/);
+    const enabledPi = fakePi();
+    registerShellStatusLine(enabledPi.api, () => true, "bash");
+    const readEvent = { ...bashEvent, toolName: "read" } as unknown as ToolResultEvent;
+    expect(enabledPi.handlers.tool_result[0](readEvent, ctx)).toBeUndefined();
   });
 });

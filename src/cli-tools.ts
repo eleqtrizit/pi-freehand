@@ -1,17 +1,16 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
-/**
- * Auto-detected CLI guidance: scans PATH once per session and emits bullets
- * telling the model which preferred CLIs are installed, so it picks fast
- * tools (rg over grep, fd over find) instead of probing and missing.
- */
-
-/** Every CLI worth announcing; detection stops at the first hit per group. */
 export const PREFERRED_CLIS = ["rg", "fd", "fdfind", "jq", "yq", "sd", "tree"] as const;
 
-function isExecutable(candidate: string): boolean {
+const WINDOWS_EXTENSIONS = [".exe", ".cmd", ".bat", ".com"];
+
+function isExecutableFile(candidate: string): boolean {
   try {
+    if (!statSync(candidate).isFile()) {
+      return false;
+    }
     accessSync(candidate, constants.X_OK);
     return true;
   } catch {
@@ -19,21 +18,32 @@ function isExecutable(candidate: string): boolean {
   }
 }
 
-function executableBenches(name: string, dir: string): string[] {
-  return process.platform === "win32"
-    ? [join(dir, name), join(dir, `${name}.exe`), join(dir, `${name}.cmd`), join(dir, `${name}.bat`)]
-    : [join(dir, name)];
+function normalizePathDir(dir: string): string {
+  const trimmed = dir.trim();
+  if (process.platform === "win32" && trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
 }
 
-/**
- * Finds which of `names` are executable on the PATH. `pathDirs` is injectable
- * for tests; it defaults to the process PATH.
- */
+function executableCandidates(name: string, dir: string): string[] {
+  if (process.platform === "win32") {
+    return WINDOWS_EXTENSIONS.map((ext) => join(dir, `${name}${ext}`));
+  }
+  return [join(dir, name)];
+}
+
+function defaultPathDirs(): string[] {
+  const managedBin = join(getAgentDir(), "bin");
+  const envDirs = process.env.PATH?.split(delimiter) ?? [];
+  return [managedBin, ...envDirs];
+}
+
 export function findInstalledClis(names: readonly string[], pathDirs?: string[]): Set<string> {
-  const dirs = pathDirs ?? process.env.PATH?.split(delimiter) ?? [];
+  const dirs = (pathDirs ?? defaultPathDirs()).map(normalizePathDir).filter(Boolean);
   const installed = new Set<string>();
   for (const name of names) {
-    const found = dirs.some((dir) => dir && executableBenches(name, dir).some(isExecutable));
+    const found = dirs.some((dir) => executableCandidates(name, dir).some(isExecutableFile));
     if (found) {
       installed.add(name);
     }
@@ -41,11 +51,6 @@ export function findInstalledClis(names: readonly string[], pathDirs?: string[])
   return installed;
 }
 
-/**
- * Builds the guidance bullets for the installed set. The grep and find groups
- * carry their fallback in the bullet, as the maintainer specified; the rest
- * announce presence of a useful tool.
- */
 export function buildCliGuidelines(installed: Set<string>): string[] {
   const bullets: string[] = [];
   if (installed.has("rg")) {

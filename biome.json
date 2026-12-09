@@ -1,5 +1,10 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
   "formatter": {
     "enabled": true,
     "lineWidth": 120,
@@ -21,16 +26,5 @@
   },
   "files": {
     "ignoreUnknown": true
-  },
-  "overrides": [
-    {
-      "includes": ["**/node_modules/**", "**/dist/**", "**/package-lock.json"],
-      "formatter": {
-        "enabled": false
-      },
-      "linter": {
-        "enabled": false
-      }
-    }
-  ]
+  }
 }

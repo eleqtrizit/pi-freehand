@@ -1,12 +1,10 @@
 import { type AssistantMessage, uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildCliGuidelines, findInstalledClis, PREFERRED_CLIS } from "../src/cli-tools.ts";
-import { registerCompactTool } from "../src/compact-tool.ts";
+import { type CompactController, registerCompactTool } from "../src/compact-tool.ts";
 import { type CompactionDeps, modelAuthoredCompaction } from "../src/compaction.ts";
 import {
   applyMenuChoice,
-  baselineToolsOr,
-  captureBaselineTools,
   initFromSettings,
   isFreehandEnabled,
   menuOptions,
@@ -14,122 +12,122 @@ import {
 } from "../src/enablement.ts";
 import { registerMeter } from "../src/meter.ts";
 import { buildPromptGuidelines } from "../src/prompt.ts";
-import { platformShellTool, registerShellTool } from "../src/shell.ts";
-
-/**
- * pi-freehand: the Freehand idea inside the pi harness (microsoft/FreeHand).
- *
- * Disabled by default. Run /freehand and pick enable to activate it for this
- * session only or permanently in the global settings.json. While active:
- *
- * - One shell tool (bash, or PowerShell on Windows) with model-set timeouts
- *   and a per-result status line; detached jobs run via nohup.
- * - The file tools (read, edit, write, grep, find, ls) and the non-platform
- *   shell are disabled; everything else, including tools from MCP servers or
- *   other extensions such as web search, stays active.
- * - Pi's prompt keeps its structure (AGENTS.md, skills, docs), but its
- *   guideline bullets are replaced with pi-freehand's tool-reality guidance,
- *   including auto-detected CLI preferences (rg, fd, jq, ...).
- * - The model manages its own context through a compact tool whose summarizer
- *   instructions the model authors itself; those instructions are never stored
- *   in session history (only the resulting summary is).
- * - If the context overflows the window before compaction happens, pi's
- *   recovery compacts from the last non-overflowed point and the interrupted
- *   work is retried there.
- */
+import { platformShellTool, registerShellStatusLine } from "../src/shell.ts";
 
 const COMPACT_TOOL_NAME = "compact";
 
-/** Tools pi-freehand disables; the model reaches files through the shell. */
-const DISABLED_TOOLS = new Set([
-  "read",
-  "edit",
-  "write",
-  "grep",
-  "find",
-  "ls",
-  platformShellTool() === "powershell" ? "bash" : "powershell",
-]);
+const BUILT_IN_MANAGED_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls", "bash", "powershell"]);
 
-/** Strips the disabled tools from a tool-name list, keeping the rest intact. */
-export function withoutDisabledTools(toolNames: string[]): string[] {
-  return toolNames.filter((name) => !DISABLED_TOOLS.has(name));
+function disabledToolsFor(shell: "bash" | "powershell"): Set<string> {
+  return new Set(["read", "edit", "write", "grep", "find", "ls", shell === "powershell" ? "bash" : "powershell"]);
 }
 
-/** Side calls run through the model registry; they never touch the session. */
+function localIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function compactionDeps(ctx: ExtensionContext): CompactionDeps {
   const callModel = async (text: string, signal: AbortSignal): Promise<AssistantMessage> => {
     const model = ctx.model;
     if (!model) {
       throw new Error("No model selected");
     }
-    const response = await ctx.modelRegistry.complete(
-      model,
-      {
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text }],
-            timestamp: Date.now(),
-          },
-        ],
-      },
-      { signal, cacheRetention: "none", sessionId: uuidv7() },
-    );
-    return response;
+    return await ctx.modelRegistry
+      .streamSimple(
+        model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { signal, cacheRetention: "none", sessionId: uuidv7() },
+      )
+      .result();
   };
   return { authorPrompt: callModel, summarize: callModel };
 }
 
 export default function registerFreehand(pi: ExtensionAPI) {
-  const cwd = process.cwd();
-  let toolsRegistered = false;
-  let cliGuidelines: string[] = [];
+  const shellTool = platformShellTool();
+  const disabledTools = disabledToolsFor(shellTool);
 
-  const registerFreehandTools = () => {
-    if (toolsRegistered) {
+  let compactController: CompactController | null = null;
+  let cliGuidelines: string[] = [];
+  let sessionDate = localIsoDate();
+  let removedTools: string[] = [];
+  let addedPlatformShell = false;
+  let policyApplied = false;
+
+  const ensureCompactTool = () => {
+    if (compactController !== null) {
       return;
     }
-    registerShellTool(pi, cwd);
-    registerCompactTool(pi);
-    toolsRegistered = true;
+    compactController = registerCompactTool(pi);
   };
 
-  /**
-   * Applies the tool policy for the current enablement state. The active set
-   * is the source of truth: enabled strips the file tools and keeps the rest
-   * (compact included); disabled restores the pre-freehand baseline and drops
-   * compact. pi has no tool-unregister API, so a disabled-in-session shell
-   * wrapper stays in place but is behaviorally identical without its status
-   * line; full inertness returns at the next session start.
-   */
   const applyToolPolicy = () => {
-    const current = pi.getActiveTools();
     if (isFreehandEnabled()) {
-      const next = withoutDisabledTools(current);
+      ensureCompactTool();
+      const current = pi.getActiveTools();
+      if (!policyApplied) {
+        removedTools = current.filter((name) => disabledTools.has(name));
+        addedPlatformShell = !current.includes(shellTool);
+        policyApplied = true;
+      }
+      const next = current.filter((name) => !disabledTools.has(name));
+      if (!next.includes(shellTool)) {
+        next.push(shellTool);
+      }
       if (!next.includes(COMPACT_TOOL_NAME)) {
         next.push(COMPACT_TOOL_NAME);
       }
       pi.setActiveTools(next);
       cliGuidelines = buildCliGuidelines(findInstalledClis(PREFERRED_CLIS));
-    } else {
-      const restored = new Set(baselineToolsOr(current));
+      return;
+    }
+
+    cliGuidelines = [];
+    if (policyApplied) {
+      const restored = new Set(pi.getActiveTools());
       restored.delete(COMPACT_TOOL_NAME);
+      if (addedPlatformShell) {
+        restored.delete(shellTool);
+      }
+      for (const name of removedTools) {
+        restored.add(name);
+      }
       pi.setActiveTools([...restored]);
-      cliGuidelines = [];
+      removedTools = [];
+      addedPlatformShell = false;
+      policyApplied = false;
+      return;
+    }
+
+    const current = pi.getActiveTools();
+    if (current.includes(COMPACT_TOOL_NAME)) {
+      pi.setActiveTools(current.filter((name) => name !== COMPACT_TOOL_NAME));
     }
   };
 
   initFromSettings();
-  registerMeter(pi);
+  registerShellStatusLine(pi, isFreehandEnabled, shellTool);
+  registerMeter(pi, isFreehandEnabled, () => compactController?.isCompactRequested() ?? false);
   if (isFreehandEnabled()) {
-    registerFreehandTools();
+    ensureCompactTool();
   }
 
   pi.registerCommand("freehand", {
     description: "Enable or disable pi-freehand (permanently or for this session)",
     handler: async (_args, ctx) => {
-      if (ctx.mode !== "tui") {
+      if (!ctx.hasUI) {
         ctx.ui.notify("pi-freehand: run /freehand in an interactive session to use the menu.", "warning");
         return;
       }
@@ -142,9 +140,6 @@ export default function registerFreehand(pi: ExtensionAPI) {
         if (!result) {
           return;
         }
-        if (isFreehandEnabled()) {
-          registerFreehandTools();
-        }
         applyToolPolicy();
         ctx.ui.notify(result.message, "info");
       } catch (error) {
@@ -156,10 +151,10 @@ export default function registerFreehand(pi: ExtensionAPI) {
 
   pi.on("session_start", async () => {
     resetSessionState();
-    captureBaselineTools(pi.getActiveTools().filter((name) => name !== COMPACT_TOOL_NAME));
-    if (isFreehandEnabled()) {
-      registerFreehandTools();
-    }
+    removedTools = [];
+    addedPlatformShell = false;
+    policyApplied = false;
+    sessionDate = localIsoDate();
     applyToolPolicy();
   });
 
@@ -167,15 +162,22 @@ export default function registerFreehand(pi: ExtensionAPI) {
     if (!isFreehandEnabled()) {
       return;
     }
-    event.systemPromptOptions.promptGuidelines = buildPromptGuidelines(
+    const guidelines = buildPromptGuidelines(
       {
-        date: new Date().toISOString().slice(0, 10),
+        date: sessionDate,
         platform: process.platform,
-        shellName: platformShellTool() === "powershell" ? "PowerShell" : "bash",
+        shellName: shellTool === "powershell" ? "PowerShell" : "bash",
       },
       cliGuidelines,
     );
-    event.systemPromptOptions.toolGuidelines = {};
+    if (event.systemPromptOptions.customPrompt) {
+      event.systemPromptOptions.sections["pi-freehand"] = guidelines.map((rule) => `- ${rule}`).join("\n");
+      return;
+    }
+    event.systemPromptOptions.promptGuidelines = guidelines;
+    for (const toolName of BUILT_IN_MANAGED_TOOLS) {
+      delete event.systemPromptOptions.toolGuidelines[toolName];
+    }
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
@@ -185,8 +187,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
     try {
       return await modelAuthoredCompaction(event, compactionDeps(ctx));
     } catch (error) {
-      const aborted = event.signal.aborted;
-      if (!aborted) {
+      if (!event.signal.aborted) {
         const message = error instanceof Error ? error.message : String(error);
         ctx.ui.notify(`Model-authored compaction failed (${message}); using pi's default compaction.`, "warning");
       }

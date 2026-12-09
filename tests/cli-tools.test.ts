@@ -1,24 +1,48 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { delimiter, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCliGuidelines, findInstalledClis, PREFERRED_CLIS } from "../src/cli-tools.ts";
 
-/** Creates a temp directory containing executable stub files with the given names. */
-function stubBin(names: string[]): string {
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "cli-tools-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function executableFilename(name: string): string {
+  return process.platform === "win32" ? `${name}.cmd` : name;
+}
+
+function stubBin(names: string[]): string {
+  const dir = createTempDir();
   for (const name of names) {
-    const file = join(dir, name);
-    writeFileSync(file, "#!/bin/sh\n");
-    chmodSync(file, 0o755);
+    const file = join(dir, executableFilename(name));
+    writeFileSync(file, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+    if (process.platform !== "win32") {
+      chmodSync(file, 0o755);
+    }
   }
   return dir;
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 describe("findInstalledClis", () => {
-  it("finds executables on the injected PATH directories", () => {
-    const dir = stubBin(["rg", "fd", "jq"]);
-    const installed = findInstalledClis(["rg", "fdfind", "fd", "jq", "tree"], [dir]);
+  it("finds executables across injected PATH directories and skips empty entries", () => {
+    const dirA = stubBin(["rg"]);
+    const dirB = stubBin(["fd", "jq"]);
+    const installed = findInstalledClis(["rg", "fdfind", "fd", "jq", "tree"], ["", dirA, "   ", dirB]);
     expect([...installed].sort()).toEqual(["fd", "jq", "rg"]);
   });
 
@@ -26,9 +50,36 @@ describe("findInstalledClis", () => {
     expect(findInstalledClis(PREFERRED_CLIS, []).size).toBe(0);
   });
 
-  it("finds the real tools from this machine's PATH", () => {
+  it("ignores directories with the same name as a CLI", () => {
+    const dir = createTempDir();
+    mkdirSync(join(dir, executableFilename("rg")));
+    expect(findInstalledClis(["rg"], [dir]).size).toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")("ignores non-executable files on POSIX", () => {
+    const dir = createTempDir();
+    const file = join(dir, "rg");
+    writeFileSync(file, "#!/bin/sh\n");
+    chmodSync(file, 0o644);
+    expect(findInstalledClis(["rg"], [dir]).size).toBe(0);
+  });
+
+  it("finds tools from process.env.PATH and pi's managed agent bin directory", () => {
+    const agentDir = createTempDir();
+    const managedBin = join(agentDir, "bin");
+    mkdirSync(managedBin, { recursive: true });
+    const managedFd = join(managedBin, executableFilename("fd"));
+    writeFileSync(managedFd, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+    if (process.platform !== "win32") {
+      chmodSync(managedFd, 0o755);
+    }
+
+    const pathDir = stubBin(["rg"]);
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    vi.stubEnv("PATH", ["", pathDir].join(delimiter));
+
     const installed = findInstalledClis(PREFERRED_CLIS);
-    expect(installed.has("rg")).toBe(true);
+    expect([...installed].sort()).toEqual(["fd", "rg"]);
   });
 });
 

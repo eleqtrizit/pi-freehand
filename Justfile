@@ -11,9 +11,9 @@ format:
 lint:
     npm run lint
 
-# Run the fast test suite; forwards an optional filter, e.g. `just test bash`
+# Run the fast test suite; forwards an optional filter, e.g. `just test shell`
 test *args:
     npm test -- {{args}}
 
-# Run lint and test together (the pre-commit and CI gate)
+# Run lint and test together (the CI gate)
 check: lint test

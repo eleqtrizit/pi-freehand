@@ -1,6 +1,6 @@
 # pi-freehand
 
-A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension that applies the Freehand idea ([microsoft/FreeHand](https://github.com/microsoft/FreeHand)): leave the decisions to the model. One bash tool, a short descriptive runtime prompt, a per-run meter, and a compact tool whose summarizer instructions the model writes itself.
+A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension that applies the Freehand idea ([microsoft/FreeHand](https://github.com/microsoft/FreeHand)): leave the decisions to the model. One platform shell tool (bash on macOS and Linux, PowerShell on Windows), tool-reality prompt guidance, a per-run meter, and a compact tool whose summarizer instructions the model writes itself.
 
 Use it with a frontier model. The extension removes the scaffolding that helps weak models and constrains strong ones.
 
@@ -49,9 +49,9 @@ pi 1.8.0 ships no web-search tool of its own; if you add one through an MCP serv
 
 ## What it does
 
-- **One platform shell tool.** Registers pi's built-in shell (bash on macOS and Linux; PowerShell on Windows) under its own name (real renderer, model-set timeouts, output truncation) and disables pi's file tools (`read`, `edit`, `write`, `grep`, `find`, `ls`) plus the other platform's shell at session start. Everything else stays active, including MCP servers' and other extensions' tools. Every shell result ends with a status line: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &`.
-- **Our own prompt guidance.** Pi's built-in guideline bullets in the system prompt's `<rules>` section are replaced with pi-freehand's tool-reality guidance: shell-first file work, the compact tool and its never-stored instructions, the status line, the meter, and overflow behavior. The rest of pi's prompt keeps its shape: preamble, tool list, docs pointer, your AGENTS.md, and skills.
-- **Auto-detected CLI guidance.** At session start the extension scans PATH for preferred CLIs and names the winners in the prompt: `rg` over `grep`, `fd` or `fdfind` over `find`, plus presence bullets for `jq`, `yq`, `sd`, and `tree` when installed.
+- **One platform shell tool.** Uses pi's built-in shell (bash on macOS and Linux; PowerShell on Windows) with your configured `shellPath` and `shellCommandPrefix` intact, and disables pi's file tools (`read`, `edit`, `write`, `grep`, `find`, `ls`) plus the other platform's shell when enabled. Everything else stays active, including MCP servers' and other extensions' tools. A `tool_result` hook appends a status line to every shell result: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &` on Unix or `Start-Process` / `Start-Job` on Windows.
+- **Our own prompt guidance.** Pi's built-in guideline bullets in the system prompt's `<rules>` section are replaced with pi-freehand's tool-reality guidance: shell-first file work, the compact tool and its never-stored instructions, the status line, the meter, and overflow behavior. When a `SYSTEM.md` custom prompt is active, the guidance is injected into a dedicated `<pi-freehand>` section instead. The rest of pi's prompt keeps its shape: preamble, tool list, docs pointer, your AGENTS.md, skills, and MCP tool guidelines.
+- **Auto-detected CLI guidance.** When enabled, the extension scans pi's managed `~/.pi/agent/bin` directory and PATH for preferred CLIs and names the winners in the prompt: `rg` over `grep`, `fd` or `fdfind` over `find`, plus presence bullets for `jq`, `yq`, `sd`, and `tree` when installed.
 - **A per-run meter.** After each settled run, the model receives a `[meter]` message: context tokens out of the window, the last request's token split with the cached share, an estimated cost, and elapsed time.
 - **Model-authored compaction.** The `compact` tool takes no parameters. When compaction runs (from the tool, `/compact`, the context threshold, or overflow recovery), the model is asked in a throwaway side call to write the summarizer instructions from its own history. A second side call runs those instructions over the history and produces the summary. On any side-call failure, pi's default compaction runs instead.
 
@@ -93,15 +93,18 @@ Keep `enabled: true`: it also powers the overflow-recovery safety net. For a Fre
 
 ```bash
 npm install
-npm run typecheck   # tsc --noEmit
-npm test            # vitest run
+git config core.hooksPath .githooks
+npx just check      # format/lint, tsc --noEmit, knip, and vitest run
 ```
 
 The layout:
 
 ```
-extensions/index.ts     Extension entry point: registrations and hook wiring
-src/prompt.ts           The descriptive runtime prompt builder
+extensions/index.ts     Extension entry point: hook wiring, tool policy, /freehand command
+src/enablement.ts       Disabled-by-default state, /freehand menu, atomic settings.json I/O
+src/shell.ts            Platform shell detection and tool_result status line hook
+src/prompt.ts           Tool-reality prompt guidance builder
+src/cli-tools.ts        Managed bin and PATH scan for preferred CLIs (rg, fd, jq, yq, sd, tree)
 src/compact-tool.ts     The compact tool and its deferred, awaited trigger
 src/compaction.ts       The two side calls and the session_before_compact hook
 src/meter.ts            The per-run meter

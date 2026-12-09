@@ -10,7 +10,7 @@ A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) 
 | `src/prompt.ts`       | The tool-reality guidance bullets that replace pi's prompt guidelines       |
 | `src/enablement.ts`   | Disabled-by-default state, /freehand menu, and settings.json persistence    |
 | `src/cli-tools.ts`    | PATH scan for preferred CLIs (rg, fd, jq, yq, sd, tree) and their bullets   |
-| `src/shell.ts`        | Platform shell wrapper: status line appended to every result                |
+| `src/shell.ts`        | Platform shell detection and `tool_result` status line hook                 |
 | `src/compact-tool.ts` | The parameter-free compact tool and its deferred, awaited trigger           |
 | `src/compaction.ts`   | The two model side calls and the `session_before_compact` hook              |
 | `src/meter.ts`        | The per-run meter (context, cached share, estimated cost, elapsed)          |
@@ -42,8 +42,8 @@ git config core.hooksPath .githooks
 - **Prompt-never-stored:** the compaction prompt the model authors exists only inside the two side calls in `src/compaction.ts`. It must never become a tool argument, session entry, returned message, or log line. `tests/compaction.test.ts` enforces this; keep it enforced.
 - **The compact tool defers:** `ctx.compact()` aborts the current agent operation, so nothing may call it from inside a tool `execute()` or a mid-run event. The trigger lives in the `agent_settled` handler and awaits completion (printer modes otherwise exit mid-compaction).
 - **Side-call window safety:** on overflow, the full live context no longer fits the window. Side calls carry only `messagesToSummarize`, `turnPrefixMessages`, and `previousSummary` from the preparation. Never add the kept tail.
-- **Own prompt guidance:** `before_agent_start` replaces `systemPromptOptions.promptGuidelines` with `src/prompt.ts` guidance and clears `toolGuidelines`. Pi's prompt keeps the rest of its structure (AGENTS.md project context, skills, docs, tool list). Do not return a full `systemPrompt` replacement: that deletes the project context.
-- **Denylist, not allowlist:** at `session_start` the extension removes `read`, `edit`, `write`, `grep`, `find`, `ls`, and the non-platform shell (`powershell` except on Windows, where `bash` is removed instead) from the active set. Everything else (the platform shell, compact, MCP tools such as web search, other extensions' tools) stays active. Do not switch back to an allowlist: it silently disables tools from other sources.
+- **Own prompt guidance:** `before_agent_start` replaces `systemPromptOptions.promptGuidelines` with `src/prompt.ts` guidance and removes built-in file/shell keys from `toolGuidelines` (preserving MCP and other extensions' tool guidelines). When `SYSTEM.md` (`customPrompt`) is set, guidance is injected into `sections["pi-freehand"]` instead. Pi's prompt keeps the rest of its structure (AGENTS.md project context, skills, docs, tool list). Do not return a full `systemPrompt` replacement: that deletes the project context.
+- **Denylist, not allowlist:** when enabled (at `session_start` or via `/freehand`), the extension removes `read`, `edit`, `write`, `grep`, `find`, `ls`, and the non-platform shell (`powershell` except on Windows, where `bash` is removed instead) from the active set, ensures the platform shell and `compact` are active, and tracks only the tools it changed so mid-session disable restores them without dropping late-registered MCP tools. Everything else stays active. Do not switch back to an allowlist: it silently disables tools from other sources.
 - `pi.setActiveTools()` and other action methods cannot run during extension load; do them in `session_start` or later.
 
 ## Code Rules

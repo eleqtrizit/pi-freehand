@@ -44,10 +44,16 @@ Consequence: the `compact` tool must defer. Design:
 
 ## Side-call recipe for the hook
 
-From `examples/extensions/custom-compaction.ts`: convert with
+From `examples/extensions/custom-compaction.ts` and `core/model-runtime.js`: convert with
 `serializeConversation(convertToLlm(messages))`, then call
-`ctx.modelRegistry.complete(model, { messages }, { maxTokens, signal, cacheRetention:
-"none", sessionId: uuidv7() })`. Side calls never enter session history.
+`ctx.modelRegistry.streamSimple(model, { messages }, { signal, cacheRetention: "none", sessionId: uuidv7() }).result()`.
+Using `streamSimple(...).result()` instead of `complete(...)` ensures virtual models route properly
+(`core/model-runtime.js` only checks `isVirtualModel()` in `streamSimple`/`completeSimple`). Side calls never enter session history.
+
+Also verified in `core/model-runtime.js` and `core/compaction/compaction.js`: `streamSimple(...).result()`
+resolves (rather than rejecting) with `stopReason: "error"`, `"aborted"`, or `"length"` on stream/auth failures
+or token-cap truncation. Both side calls must inspect `stopReason` and reject `error`, `length`, and `toolCall`
+responses so partial text is never persisted as a compaction checkpoint, and must combine `usage` across both calls.
 
 Window-safety on overflow: the full live context (summarized span + kept tail) already
 overflowed the window, so side call A must contain only `preparation.messagesToSummarize`
@@ -75,3 +81,11 @@ Also confirmed live (json mode): `session.compact()` throws
 "Nothing to compact (session too small)" when the whole session fits inside
 `keepRecentTokens`; and project `.pi/settings.json` only applies with `--approve`
 (trusted project), which the proof run needs.
+
+## (d) Additional pi 1.8.0 runtime contracts verified in source
+
+- `core/system-prompt.js`: when `customPrompt` (`SYSTEM.md`) is set, `buildRules()` is skipped and `promptGuidelines`/`toolGuidelines` are ignored, so pi-freehand writes its bullets to `sections["pi-freehand"]` instead.
+- `core/tools/renderers/bash.js`: TUI truncation-footer deduplication checks `output.endsWith("]")` and `output.lastIndexOf("\n\n[")` containing `fullOutputPath ?? fullOutputError`. Inserting the status line before a trailing truncation footer keeps deduplication working.
+- `core/extensions/runner.js`: a `tool_result` handler that returns `content` without `structuredContent` causes pi to delete `structuredContent`. Handlers modifying `content` must forward `event.structuredContent`.
+- `core/agent-session.js`: `_emitAgentSettled()` passes `{ type: "agent_settled", aborted }`; `/new`, `/resume`, `/fork`, and Escape abort runs with `aborted: true`.
+- `core/system-prompt.js:101`: pi currently hardcodes `const readers = ["read", "bash"]` when deciding whether to include `<skills>`. On Windows, disabling both `read` and `bash` while activating `powershell` causes pi to omit `<skills>` (pi runtime limitation).

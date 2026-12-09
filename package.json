@@ -1,7 +1,7 @@
 {
   "name": "pi-freehand",
   "version": "0.1.0",
-  "description": "A Freehand-style pi extension: one bash tool, a descriptive runtime prompt, a per-turn meter, and model-authored compaction whose prompt is never stored in session history.",
+  "description": "A Freehand-style pi extension: one platform shell tool, tool-reality prompt guidance, a per-run meter, and model-authored compaction whose prompt is never stored in session history. Disabled by default.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/eleqtrizit/pi-freehand.git"
@@ -14,15 +14,12 @@
   "main": "extensions/index.ts",
   "files": [
     "extensions",
-    "src",
-    "package.json",
-    "README.md"
+    "src"
   ],
   "scripts": {
     "format": "biome check --write .",
-    "lint": "npm run lint:format && npm run lint:biome && npm run lint:types && npm run lint:dead-code",
-    "lint:format": "biome format .",
-    "lint:biome": "biome lint .",
+    "lint": "npm run lint:biome && npm run lint:types && npm run lint:dead-code",
+    "lint:biome": "biome check .",
     "lint:types": "tsc --noEmit",
     "lint:dead-code": "knip",
     "test": "vitest run",
@@ -44,7 +41,6 @@
     "vitest": "^4.0.18"
   },
   "pi": {
-    "image": "https://raw.githubusercontent.com/eleqtrizit/pi-freehand/main/extension-icon.png",
     "extensions": [
       "extensions/index.ts"
     ]

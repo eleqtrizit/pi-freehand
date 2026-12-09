@@ -1,32 +1,18 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ContextUsage, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isFreehandEnabled } from "./enablement.ts";
 
-/**
- * The per-run meter, Freehand-style: after each settled run, the model sees
- * its own context size, the last request's token split with the cached share,
- * an estimated cost for the session so far, and the elapsed time.
- *
- * The meter is queued with deliverAs "nextTurn" so it enters the model's next
- * request without triggering a response (the model must not answer the meter).
- * Cost accumulates in memory from each turn's reported usage at the current
- * model's rates; it is an estimate, and resets when the process restarts.
- */
-
-/** Custom message type pi-freehand uses for the queued meter. */
 const METER_CUSTOM_TYPE = "pi-freehand-meter";
 
 export interface MeterFacts {
-  contextTokens: number | null;
-  contextWindow: number;
+  contextUsage: ContextUsage | undefined;
   lastUsage: Usage | null;
   estimatedCostUsd: number;
   elapsedMs: number;
 }
 
-/** USD cost of one usage record at per-million-token rates. */
 export function estimateCostUsd(
-  usage: Usage,
+  usage: Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">,
   rates: { input: number; output: number; cacheRead: number; cacheWrite: number },
 ): number {
   return (
@@ -38,36 +24,74 @@ export function estimateCostUsd(
   );
 }
 
+function turnCostUsd(
+  usage: Usage,
+  rates: { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined,
+): number {
+  const reportedTotal = usage.cost?.total;
+  if (
+    typeof reportedTotal === "number" &&
+    Number.isFinite(reportedTotal) &&
+    (reportedTotal > 0 || usage.cost?.totalFromProvider === true)
+  ) {
+    return reportedTotal;
+  }
+  return rates ? estimateCostUsd(usage, rates) : 0;
+}
+
 function formatElapsed(ms: number): string {
-  const seconds = Math.round(ms / 1000);
+  const seconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(seconds / 60);
   const rem = seconds % 60;
   return minutes > 0 ? `${minutes}m ${rem}s` : `${rem}s`;
 }
 
-/** Pure builder: the meter text the model reads. */
-export function buildMeterText(facts: MeterFacts): string {
-  const context =
-    facts.contextTokens != null && facts.contextWindow > 0
-      ? `${facts.contextTokens.toLocaleString("en-US")} / ${facts.contextWindow.toLocaleString("en-US")} tokens (${Math.round(
-          (facts.contextTokens / facts.contextWindow) * 100,
-        )}% of window)`
-      : facts.contextTokens != null
-        ? `${facts.contextTokens.toLocaleString("en-US")} tokens (window size unknown)`
-        : `unknown (right after compaction); window is ${facts.contextWindow.toLocaleString("en-US")} tokens`;
-  const usage = facts.lastUsage
-    ? ` Last request: ${facts.lastUsage.input.toLocaleString("en-US")} input` +
-      ` (${facts.lastUsage.cacheRead.toLocaleString("en-US")} served from cache), ` +
-      `${facts.lastUsage.output.toLocaleString("en-US")} output.`
-    : "";
+function formatContext(contextUsage: ContextUsage | undefined): string {
+  if (contextUsage === undefined) {
+    return "window unknown";
+  }
+  const { tokens, contextWindow } = contextUsage;
+  if (tokens != null && contextWindow > 0) {
+    return `${tokens.toLocaleString("en-US")} / ${contextWindow.toLocaleString("en-US")} tokens (${Math.round(
+      (tokens / contextWindow) * 100,
+    )}% of window)`;
+  }
+  if (tokens != null) {
+    return `${tokens.toLocaleString("en-US")} tokens (window size unknown)`;
+  }
+  return contextWindow > 0
+    ? `unknown (right after compaction); window is ${contextWindow.toLocaleString("en-US")} tokens`
+    : "window unknown";
+}
+
+function formatLastUsage(lastUsage: Usage | null): string {
+  if (!lastUsage) {
+    return "";
+  }
+  const totalInput = lastUsage.input + lastUsage.cacheRead + lastUsage.cacheWrite;
+  const cacheDetails =
+    lastUsage.cacheWrite > 0
+      ? `${lastUsage.cacheRead.toLocaleString("en-US")} served from cache, ${lastUsage.cacheWrite.toLocaleString("en-US")} cache write`
+      : `${lastUsage.cacheRead.toLocaleString("en-US")} served from cache`;
   return (
-    `[meter] Context: ${context}.${usage} ` +
+    ` Last request: ${totalInput.toLocaleString("en-US")} input (${cacheDetails}), ` +
+    `${lastUsage.output.toLocaleString("en-US")} output.`
+  );
+}
+
+export function buildMeterText(facts: MeterFacts): string {
+  return (
+    `[meter] Context: ${formatContext(facts.contextUsage)}.${formatLastUsage(facts.lastUsage)} ` +
     `Estimated cost so far: $${facts.estimatedCostUsd.toFixed(2)}. ` +
     `Elapsed: ${formatElapsed(facts.elapsedMs)}.`
   );
 }
 
-export function registerMeter(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): void {
+export function registerMeter(
+  pi: ExtensionAPI,
+  isEnabled: () => boolean = isFreehandEnabled,
+  shouldSkip: () => boolean = () => false,
+): void {
   let startedAt = Date.now();
   let estimatedCostUsd = 0;
   let lastUsage: Usage | null = null;
@@ -83,25 +107,26 @@ export function registerMeter(pi: ExtensionAPI, isEnabled: () => boolean = isFre
     if (message.role !== "assistant") {
       return;
     }
-    const usage = message.usage;
-    const rates = ctx.model?.cost;
-    lastUsage = usage ?? lastUsage;
-    if (usage && rates) {
-      estimatedCostUsd += estimateCostUsd(usage, rates);
-    }
-  });
-
-  pi.on("agent_settled", (_event, ctx) => {
-    if (!isEnabled()) {
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
     }
-    const usage = ctx.getContextUsage();
+    const usage = message.usage;
+    if (!usage) {
+      return;
+    }
+    lastUsage = usage;
+    estimatedCostUsd += turnCostUsd(usage, ctx.model?.cost);
+  });
+
+  pi.on("agent_settled", (event, ctx) => {
+    if (!isEnabled() || event.aborted || shouldSkip()) {
+      return;
+    }
     pi.sendMessage(
       {
         customType: METER_CUSTOM_TYPE,
         content: buildMeterText({
-          contextTokens: usage?.tokens ?? null,
-          contextWindow: usage?.contextWindow ?? 0,
+          contextUsage: ctx.getContextUsage(),
           lastUsage,
           estimatedCostUsd,
           elapsedMs: Date.now() - startedAt,

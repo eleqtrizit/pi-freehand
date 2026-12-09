@@ -1,81 +1,82 @@
-import {
-  createBashToolDefinition,
-  createPowerShellToolDefinition,
-  type ExtensionAPI,
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type {
+  BashToolDetails,
+  ContextUsage,
+  ExtensionAPI,
+  PowerShellToolDetails,
 } from "@earendil-works/pi-coding-agent";
 import { isFreehandEnabled } from "./enablement.ts";
 
-/**
- * The single execution tool: pi's own shell tool for the platform, registered
- * under its built-in name so it inherits the real renderer, result shape,
- * truncation, and model-set timeout handling. On Windows that is PowerShell;
- * everywhere else it is bash. Freehand's "one shell tool" needs no second
- * implementation; the value is in what surrounds it (the prompt guidance,
- * tool activation, and model-authored compaction).
- *
- * Detached jobs need no dedicated parameter: pi's shell backend spawns each
- * command in its own process group, so `nohup <cmd> > <log> 2>&1 &` returns
- * immediately and the log can be polled later.
- *
- * This wrapper extends the result text with a status line so the model sees,
- * on every call, how long the command ran and how full the context window is:
- *
- *   [command took 3.2s; context 42% of window]
- */
-
-/** The shell tool name for the current platform. */
-export function platformShellTool(): "bash" | "powershell" {
-  return process.platform === "win32" ? "powershell" : "bash";
+export function platformShellTool(platform: NodeJS.Platform = process.platform): "bash" | "powershell" {
+  return platform === "win32" ? "powershell" : "bash";
 }
 
-/** Formats the per-call status line the model reads. */
 export function buildCommandStatus(
   wallTimeSeconds: number | undefined,
-  contextPercent: number | null | undefined,
+  contextUsage: ContextUsage | undefined,
 ): string {
   const time = typeof wallTimeSeconds === "number" ? `${wallTimeSeconds.toFixed(1)}s` : "unknown time";
   const context =
-    typeof contextPercent === "number"
-      ? `context ${Math.round(contextPercent)}% of window`
-      : "context unknown (right after compaction)";
+    contextUsage === undefined
+      ? "context window unknown"
+      : typeof contextUsage.percent === "number"
+        ? `context ${Math.round(contextUsage.percent)}% of window`
+        : "context unknown (right after compaction)";
   return `[command took ${time}; ${context}]`;
 }
 
-/** Appends `addition` to the first text block, or adds one when there is none. */
-function appendToText(content: { type: string; text?: string }[], addition: string): void {
-  const textBlock = content.find((block) => block.type === "text");
-  if (textBlock) {
-    textBlock.text = `${textBlock.text ?? ""}${addition}`;
-  } else {
-    content.unshift({ type: "text", text: addition });
+function insertStatusIntoText(text: string, status: string, details?: BashToolDetails | PowerShellToolDetails): string {
+  const footerMarker = details?.fullOutputPath ?? details?.fullOutputError;
+  if (details?.truncation?.truncated && footerMarker && text.endsWith("]")) {
+    const footerStart = text.lastIndexOf("\n\n[");
+    if (footerStart !== -1 && text.slice(footerStart).includes(footerMarker)) {
+      return `${text.slice(0, footerStart)}\n\n${status}${text.slice(footerStart)}`;
+    }
   }
+  return text ? `${text}\n\n${status}` : status;
 }
 
-/** Wraps a shell tool definition so every result carries the status line. */
-function withStatusLine(
-  definition: ReturnType<typeof createBashToolDefinition>,
-  isEnabled: () => boolean,
-): ReturnType<typeof createBashToolDefinition> {
-  const inner = definition.execute.bind(definition);
-  return {
-    ...definition,
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const result = await inner(toolCallId, params, signal, onUpdate, ctx);
-      if (!isEnabled()) {
-        return result;
-      }
-      const wallTimeSeconds = (result.structuredContent as { wall_time_seconds?: number } | undefined)
-        ?.wall_time_seconds;
-      appendToText(
-        result.content as { type: string; text?: string }[],
-        `\n\n${buildCommandStatus(wallTimeSeconds, ctx.getContextUsage()?.percent)}`,
-      );
-      return result;
-    },
-  };
+export function withStatusLineContent(
+  content: (TextContent | ImageContent)[],
+  status: string,
+  details?: BashToolDetails | PowerShellToolDetails,
+): (TextContent | ImageContent)[] {
+  const textIndex = content.findIndex((block) => block.type === "text");
+  if (textIndex === -1) {
+    return [{ type: "text", text: status }, ...content];
+  }
+  return content.map((block, index) => {
+    if (index !== textIndex || block.type !== "text") {
+      return block;
+    }
+    return { ...block, text: insertStatusIntoText(block.text ?? "", status, details) };
+  });
 }
 
-export function registerShellTool(pi: ExtensionAPI, cwd: string, isEnabled: () => boolean = isFreehandEnabled): void {
-  const definition = process.platform === "win32" ? createPowerShellToolDefinition(cwd) : createBashToolDefinition(cwd);
-  pi.registerTool(withStatusLine(definition, isEnabled));
+function extractWallTimeSeconds(structuredContent: unknown): number | undefined {
+  if (typeof structuredContent !== "object" || structuredContent === null || Array.isArray(structuredContent)) {
+    return undefined;
+  }
+  const value = (structuredContent as { wall_time_seconds?: unknown }).wall_time_seconds;
+  return typeof value === "number" ? value : undefined;
+}
+
+export function registerShellStatusLine(
+  pi: ExtensionAPI,
+  isEnabled: () => boolean = isFreehandEnabled,
+  shellName: "bash" | "powershell" = platformShellTool(),
+): void {
+  pi.on("tool_result", (event, ctx) => {
+    if (!isEnabled() || event.toolName !== shellName) {
+      return undefined;
+    }
+    const wallTimeSeconds = extractWallTimeSeconds(event.structuredContent);
+    const status = buildCommandStatus(wallTimeSeconds, ctx.getContextUsage());
+    const details = event.details as BashToolDetails | PowerShellToolDetails | undefined;
+    const content = withStatusLineContent(event.content, status, details);
+    return {
+      content,
+      ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+    };
+  });
 }

@@ -27,7 +27,7 @@ When reversing a decision, mark the old entry `superseded by YYYY-MM-DD` instead
 
 ## 2026-12-09: The bash tool is pi's built-in definition under its own name
 
-- **Status:** active
+- **Status:** superseded by 2026-12-09 (tool_result status line entry)
 - **Decision:** `src/bash.ts` registers `createBashToolDefinition(cwd)` results under the built-in name `bash` and wraps `execute` only to append a `[command took X.Xs; context N% of window]` status line.
 - **Why:** Registering under the built-in slot inherits pi's renderer, truncation, PTY semantics, and result shape for free. The status line gives the model per-call duration and window fill, which pi otherwise exposes only in `structuredContent` (invisible to the model).
 - **Rejected:** A custom bash implementation (duplicates renderer and process-tree handling). A `detach` tool parameter (each command already runs in its own process group, so `nohup <cmd> > <log> 2>&1 &` is in-band).
@@ -70,16 +70,16 @@ When reversing a decision, mark the old entry `superseded by YYYY-MM-DD` instead
 ## 2026-12-09: Auto-detected CLI bullets in the prompt guidance
 
 - **Status:** active
-- **Decision:** `session_start` scans PATH once for a preferred-CLI list (`rg`, `fd`, `fdfind`, `jq`, `yq`, `sd`, `tree`), caches the result, and the guidance build inserts a bullet per hit: "Use ripgrep (rg) as the grep tool, else grep", "Use fd as the find tool, else find" (or the `fdfind` spelling), and presence bullets for the processing and overview tools.
-- **Why:** The model runs everything through the shell; telling it which fast CLIs exist avoids failed probes and slow fallbacks. Caching per session keeps the bullets stable between runs so pi's prompt-section diffing does not break the provider prompt cache.
+- **Decision:** When applying the enabled tool policy (`session_start` when enabled, or `/freehand` enable), `src/cli-tools.ts` scans pi's managed `~/.pi/agent/bin` directory and PATH once for a preferred-CLI list (`rg`, `fd`, `fdfind`, `jq`, `yq`, `sd`, `tree`), caches the result, and the guidance build inserts a bullet per hit: "Use ripgrep (rg) as the grep tool, else grep", "Use fd as the find tool, else find" (or the `fdfind` spelling), and presence bullets for the processing and overview tools.
+- **Why:** The model runs everything through the shell; telling it which fast CLIs exist avoids failed probes and slow fallbacks. Checking regular executable files prevents false positives on directories in PATH, and scanning pi's managed bin picks up pi-installed `rg`/`fd`. Caching keeps the bullets stable between runs so pi's prompt-section diffing does not break the provider prompt cache.
 - **Rejected:** Probing CLIs with live shell calls (slower, spawns processes). Detecting per run instead of per session (churns the prompt cache). Announcing `bat`, `eza`, `delta`, or `fzf` (human-facing niceties; no speed value to an agent).
 
-## 2026-12-09: The meter is queued as nextTurn; cost is an in-memory estimate
+## 2026-12-09: The meter is queued as nextTurn; cost prefers pi-ai's calculated total
 
 - **Status:** active
-- **Decision:** After each settled run the meter is sent with `deliverAs: "nextTurn"`; cost accumulates from each turn's reported usage at the current model's rates and resets when the process restarts.
-- **Why:** Steer or followUp delivery can trigger model runs, which would make the model answer its own meter, looping. No session-cost API exists on the extension context, so an estimate labeled as such is the honest option.
-- **Rejected:** `deliverAs: "steer"` (risks meter-response loops). Walking session usage entries for exact cost (entries do not carry per-model rates).
+- **Decision:** After each non-aborted settled run (skipped when compaction is pending for that settle), the meter is sent with `deliverAs: "nextTurn"`. Cost accumulates in memory from each successful assistant turn's `usage.cost.total` when available (falling back to `ctx.model.cost` rates otherwise), and resets on `session_start` or process restart.
+- **Why:** Steer or followUp delivery can trigger model runs, which would make the model answer its own meter, looping. Preferring `usage.cost.total` preserves tiered long-context pricing, 1h cache writes, provider-billed totals, and virtual-model routing. Skipping the meter when `compact` is pending avoids injecting stale pre-compaction context fill into the post-compaction continuation turn.
+- **Rejected:** `deliverAs: "steer"` (risks meter-response loops). Computing cost solely from flat `ctx.model.cost` rates (under-reports tiered pricing, 1h cache writes, and virtual models).
 
 ## 2026-12-09: npm + Biome + knip + rust-just + vitest
 
@@ -88,9 +88,16 @@ When reversing a decision, mark the old entry `superseded by YYYY-MM-DD` instead
 - **Why:** The skill's TS standard is Biome plus knip; the existing lockfile pins the package manager; `rust-just` ships the real just binary through npm so the gate is hermetic (brew was unavailable in the setup sandbox).
 - **Rejected:** Bun or pnpm migration (churn against an existing lockfile). ESLint + Prettier (two tools, slower). Requiring a system-level just install (breaks fresh clones without it).
 
-## 2026-12-09: No comments in new code
+## 2026-12-09: Shell status line via tool_result hook instead of overriding built-in shell
 
 - **Status:** active
-- **Decision:** New code carries no inline comments, commented-out code, or TODO markers; non-obvious rationale goes into this file.
+- **Decision:** `src/shell.ts` attaches the `[command took X.Xs; context N% of window]` line through a `tool_result` event handler on the platform shell (`bash` on POSIX, `powershell` on Windows), inserting it before any trailing truncation footer and forwarding `structuredContent`.
+- **Why:** Re-registering `createBashToolDefinition(cwd)` under the `"bash"` name replaced pi's built-in definition without the user's `shellPath` or `shellCommandPrefix` settings and left the override active after mid-session disable. Using `tool_result` preserves all pi shell settings, keeps mid-session disable 100% inert, and placing the status line before a trailing truncation footer keeps pi's TUI truncation-footer deduplication intact.
+- **Rejected:** Re-registering `createBashToolDefinition`/`createPowerShellToolDefinition` under the built-in tool name (drops `shellPath` and `shellCommandPrefix` and leaves a permanent tool override).
+
+## 2026-12-09: No comments in code
+
+- **Status:** active
+- **Decision:** Code in `extensions/`, `src/`, and `tests/` carries no inline comments, commented-out code, or TODO markers; non-obvious rationale goes into this file.
 - **Why:** This is the repository rule from the agentic setup; prose rationale in a decisions log survives refactors better than scattered comments.
-- **Rejected:** TSDoc on every export (earlier template convention; existing doc comments predate this rule and are retained until their files are next touched).
+- **Rejected:** TSDoc on every export and inline comments in test files.

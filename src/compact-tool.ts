@@ -2,29 +2,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isFreehandEnabled } from "./enablement.ts";
 
-/**
- * The compact tool: the model's handle on its own context.
- *
- * The tool takes no parameters on purpose. The summarizer instructions are not
- * tool input (that would store the compaction prompt in session history):
- * when compaction actually runs, the session_before_compact hook asks the
- * model for them in a throwaway side call.
- *
- * ctx.compact() aborts the current agent operation, so a tool calling it from
- * execute() would abort its own turn (verified against pi 1.8.0, see
- * docs/spikes.md). The tool therefore only schedules; the agent_settled
- * handler fires the compaction once the run is over.
- */
-
-/** True from the compact call until the settled handler consumes it. */
-let compactRequested = false;
-
-/** Exposed for tests. */
-export function isCompactRequested(): boolean {
-  return compactRequested;
+export interface CompactController {
+  isCompactRequested(): boolean;
 }
 
-export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): void {
+export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): CompactController {
+  let compactRequested = false;
+
   pi.on("session_start", () => {
     compactRequested = false;
   });
@@ -38,7 +22,19 @@ export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean =
       "they are used once and never stored. Runs after the current turn settles.",
     promptSnippet: "Condense earlier history into a summary whose summarizer instructions you write yourself",
     parameters: Type.Object({}),
+    defaultActive: false,
     async execute() {
+      if (!isEnabled()) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "pi-freehand is disabled; compaction was not scheduled.",
+            },
+          ],
+          details: {},
+        };
+      }
       compactRequested = true;
       return {
         content: [
@@ -55,43 +51,56 @@ export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean =
     },
   });
 
-  pi.on("agent_settled", async (_event, ctx) => {
+  pi.on("agent_settled", async (event, ctx) => {
     if (!compactRequested) {
       return;
     }
     compactRequested = false;
-    if (!isEnabled()) {
+    if (event.aborted || !isEnabled()) {
       return;
     }
     let finished = false;
     await new Promise<void>((resolve) => {
-      ctx.compact({
-        onComplete: () => {
-          if (finished) {
-            return;
-          }
-          finished = true;
-          pi.sendMessage(
-            {
-              customType: "pi-freehand-compaction-done",
-              content:
-                "Compaction completed. Earlier history was condensed by the summarizer " +
-                "into the summary above; your recent messages are intact. Continue your work.",
-              display: true,
-            },
-            { triggerTurn: true },
-          );
-          resolve();
-        },
-        onError: (error) => {
-          if (finished) {
-            return;
-          }
-          finished = true;
-          ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
-          resolve();
-        },
-      });
+      const finish = (callback: () => void) => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        callback();
+        resolve();
+      };
+      try {
+        ctx.compact({
+          onComplete: () => {
+            finish(() => {
+              pi.sendMessage(
+                {
+                  customType: "pi-freehand-compaction-done",
+                  content:
+                    "Compaction completed. Earlier history was condensed by the summarizer " +
+                    "into the summary above; your recent messages are intact. Continue your work.",
+                  display: true,
+                },
+                { triggerTurn: true },
+              );
+            });
+          },
+          onError: (error) => {
+            finish(() => {
+              ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
+            });
+          },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        finish(() => {
+          ctx.ui.notify(`Compaction failed: ${message}`, "error");
+        });
+      }
     });
   });
+
+  return {
+    isCompactRequested: () => compactRequested,
+  };
 }
