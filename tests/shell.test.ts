@@ -53,13 +53,13 @@ describe("buildCommandStatus", () => {
 describe("registerShellTool", () => {
   it("registers the platform shell under its built-in name", () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd());
+    registerShellTool(pi.api, process.cwd(), () => true);
     expect(pi.tools.map((t) => t.name)).toEqual([platformShellTool()]);
   });
 
   it("appends the status line to real results", async () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd());
+    registerShellTool(pi.api, process.cwd(), () => true);
     const result = await runTool(pi.tools[0], "echo hello", 50);
     const text = result.content[0].text ?? "";
     expect(text).toContain("hello");
@@ -68,11 +68,18 @@ describe("registerShellTool", () => {
 
   it("appends the status line to failing commands too, keeping isError", async () => {
     const pi = fakePi();
-    registerShellTool(pi.api, process.cwd());
+    registerShellTool(pi.api, process.cwd(), () => true);
     const result = await runTool(pi.tools[0], "exit 3", 10);
     expect(result.isError).toBe(true);
     const text = result.content.find((b) => b.type === "text")?.text ?? "";
     expect(text).toContain("Command exited with code 3");
     expect(text).toMatch(/\[command took \d+\.\d+s; context 10% of window\]$/);
+  });
+
+  it("skips the status line when pi-freehand is disabled", async () => {
+    const pi = fakePi();
+    registerShellTool(pi.api, process.cwd(), () => false);
+    const result = await runTool(pi.tools[0], "echo hello", 50);
+    expect(result.content[0].text).toBe("hello\n");
   });
 });

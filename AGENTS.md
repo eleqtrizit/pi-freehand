@@ -1,6 +1,6 @@
 # pi-freehand
 
-A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) inside the pi harness: one platform shell tool, pi-freehand's own prompt guidance in place of pi's guideline bullets, a per-run meter, and model-authored compaction whose prompt is never stored in session history. TypeScript; pi 1.8.0+ loads it via jiti, so there is no build step.
+A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) inside the pi harness: one platform shell tool, pi-freehand's own prompt guidance in place of pi's guideline bullets, a per-run meter, and model-authored compaction whose prompt is never stored in session history. Disabled by default; the `/freehand` command enables it permanently (global settings.json) or for the session. TypeScript; pi 1.8.0+ loads it via jiti, so there is no build step.
 
 ## Entry Points and Glossary
 
@@ -8,6 +8,7 @@ A pi coding agent extension implementing the Freehand idea (microsoft/FreeHand) 
 | --------------------- | --------------------------------------------------------------------------- |
 | `extensions/index.ts` | Extension entry point: tool registration, guidance replacement, hook wiring |
 | `src/prompt.ts`       | The tool-reality guidance bullets that replace pi's prompt guidelines       |
+| `src/enablement.ts`   | Disabled-by-default state, /freehand menu, and settings.json persistence    |
 | `src/cli-tools.ts`    | PATH scan for preferred CLIs (rg, fd, jq, yq, sd, tree) and their bullets   |
 | `src/shell.ts`        | Platform shell wrapper: status line appended to every result                |
 | `src/compact-tool.ts` | The parameter-free compact tool and its deferred, awaited trigger           |
@@ -37,6 +38,7 @@ git config core.hooksPath .githooks
 
 ## Architecture Invariants
 
+- **Disabled by default:** every hook, the tool policy, the meter, and the shell status line gate on `isFreehandEnabled()`. The permanent flag lives under `freehand.enabled` in the global settings.json; a session override wins until the next `session_start`. New behavior must be gated the same way.
 - **Prompt-never-stored:** the compaction prompt the model authors exists only inside the two side calls in `src/compaction.ts`. It must never become a tool argument, session entry, returned message, or log line. `tests/compaction.test.ts` enforces this; keep it enforced.
 - **The compact tool defers:** `ctx.compact()` aborts the current agent operation, so nothing may call it from inside a tool `execute()` or a mid-run event. The trigger lives in the `agent_settled` handler and awaits completion (printer modes otherwise exit mid-compaction).
 - **Side-call window safety:** on overflow, the full live context no longer fits the window. Side calls carry only `messagesToSummarize`, `turnPrefixMessages`, and `previousSummary` from the preparation. Never add the kept tail.

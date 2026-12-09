@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isFreehandEnabled } from "./enablement.ts";
 
 /**
  * The per-run meter, Freehand-style: after each settled run, the model sees
@@ -64,7 +65,7 @@ export function buildMeterText(facts: MeterFacts): string {
   );
 }
 
-export function registerMeter(pi: ExtensionAPI): void {
+export function registerMeter(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): void {
   let startedAt = Date.now();
   let estimatedCostUsd = 0;
   let lastUsage: Usage | null = null;
@@ -89,6 +90,9 @@ export function registerMeter(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_settled", (_event, ctx) => {
+    if (!isEnabled()) {
+      return;
+    }
     const usage = ctx.getContextUsage();
     pi.sendMessage(
       {

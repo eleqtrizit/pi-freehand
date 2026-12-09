@@ -3,6 +3,7 @@ import {
   createPowerShellToolDefinition,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { isFreehandEnabled } from "./enablement.ts";
 
 /**
  * The single execution tool: pi's own shell tool for the platform, registered
@@ -53,12 +54,16 @@ function appendToText(content: { type: string; text?: string }[], addition: stri
 /** Wraps a shell tool definition so every result carries the status line. */
 function withStatusLine(
   definition: ReturnType<typeof createBashToolDefinition>,
+  isEnabled: () => boolean,
 ): ReturnType<typeof createBashToolDefinition> {
   const inner = definition.execute.bind(definition);
   return {
     ...definition,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const result = await inner(toolCallId, params, signal, onUpdate, ctx);
+      if (!isEnabled()) {
+        return result;
+      }
       const wallTimeSeconds = (result.structuredContent as { wall_time_seconds?: number } | undefined)
         ?.wall_time_seconds;
       appendToText(
@@ -70,7 +75,7 @@ function withStatusLine(
   };
 }
 
-export function registerShellTool(pi: ExtensionAPI, cwd: string): void {
+export function registerShellTool(pi: ExtensionAPI, cwd: string, isEnabled: () => boolean = isFreehandEnabled): void {
   const definition = process.platform === "win32" ? createPowerShellToolDefinition(cwd) : createBashToolDefinition(cwd);
-  pi.registerTool(withStatusLine(definition));
+  pi.registerTool(withStatusLine(definition, isEnabled));
 }

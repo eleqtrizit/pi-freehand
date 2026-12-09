@@ -10,11 +10,17 @@ Use it with a frontier model. The extension removes the scaffolding that helps w
 pi install https://github.com/eleqtrizit/pi-freehand
 ```
 
-> **Warning:** Loading this extension disables pi's file tools. The model reads, edits, and searches files through `bash` shell commands instead. Everything else stays as pi configures it. Disable the extension to restore the normal loadout.
+pi-freehand starts disabled. Run `/freehand` in a pi session and pick from the menu:
+
+- **Enable permanently** writes `{"freehand": {"enabled": true}}` to `~/.pi/agent/settings.json` and activates immediately.
+- **Enable for this session only** activates until the session ends.
+- The two **Disable** choices work the same way the other direction.
+
+> **Warning:** Enabling pi-freehand disables pi's file tools. The model reads, edits, and searches files through the shell instead. Everything else stays as pi configures it. Disable it again with `/freehand` to restore the normal loadout.
 
 ### What stays available and what gets disabled
 
-Available (with the Quickstart install active):
+Available after enabling with `/freehand`:
 
 | Stays available                                        | Notes                                                                                             |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |

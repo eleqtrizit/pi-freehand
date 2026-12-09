@@ -60,6 +60,13 @@ When reversing a decision, mark the old entry `superseded by YYYY-MM-DD` instead
 - **Why:** On Windows pi's shell tool is PowerShell, so the maintainer made the shell choice platform-aware rather than disabling powershell everywhere. Pi's canned guidance describes tools the model no longer has; the maintainer wants guidance that states the actual tool reality. Mutating the options keeps pi's section-diffing: only the changed `<rules>` section is patched, preserving the prompt cache.
 - **Rejected:** Replacing the full system prompt again (deletes AGENTS.md and skills). Keeping pi's guidance alongside ours (contradicts the tool reality; doubles the rule noise). Registering both shells on Windows (two shell tools breaks the one-shell premise).
 
+## 2026-12-09: Disabled by default; /freehand enables permanently or per session
+
+- **Status:** active
+- **Decision:** pi-freehand is inert until the user runs `/freehand` and picks from a menu: enable permanently (writes `freehand.enabled` to the global `~/.pi/agent/settings.json`), enable for this session only, or the two disable equivalents. Every hooked behavior (tool policy, guidance replacement, meter, shell status line, model-authored compaction) gates on `isFreehandEnabled()`; a session override wins until the next `session_start`, which rereads the settings file.
+- **Why:** The maintainer wants pi's default behavior untouched for everyone until they opt in. The settings key was verified against pi 1.8.0: unknown top-level settings keys are tolerated, so no schema errors surface.
+- **Rejected:** Enabling at load when the key is absent (opt-out by default). Storing the flag in an extension-internal file instead of settings.json (the maintainer specified settings.json). Unregistering tools on disable (pi 1.8.0 has no unregister API; disable restores the captured baseline active set and drops `compact`, and the shell wrapper stays registered but behaviorally identical without its status line until the next session start).
+
 ## 2026-12-09: Auto-detected CLI bullets in the prompt guidance
 
 - **Status:** active

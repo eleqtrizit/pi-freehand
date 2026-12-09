@@ -69,7 +69,7 @@ function assistantTurn(usage: { input: number; output: number; cacheRead: number
 describe("registerMeter", () => {
   it("accumulates cost across assistant turns and queues one meter per settled run", async () => {
     const pi = fakePi();
-    registerMeter(pi.api);
+    registerMeter(pi.api, () => true);
     const turnCtx = { model: { cost: RATES } };
 
     await pi.handlers.turn_end(assistantTurn({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }), turnCtx);
@@ -94,7 +94,7 @@ describe("registerMeter", () => {
 
   it("skips cost accumulation when the model lacks rate data", async () => {
     const pi = fakePi();
-    registerMeter(pi.api);
+    registerMeter(pi.api, () => true);
     await pi.handlers.turn_end(assistantTurn({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }), {
       model: undefined,
     });
@@ -110,7 +110,7 @@ describe("registerMeter", () => {
 
   it("resets on session start", async () => {
     const pi = fakePi();
-    registerMeter(pi.api);
+    registerMeter(pi.api, () => true);
     const turnCtx = { model: { cost: RATES } };
     await pi.handlers.turn_end(assistantTurn({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }), turnCtx);
     await pi.handlers.session_start({}, {});
@@ -122,5 +122,19 @@ describe("registerMeter", () => {
     );
     const [message] = pi.sendMessage.mock.calls[0];
     expect(message.content).toContain("$0.00");
+  });
+
+  it("sends no meter while pi-freehand is disabled", async () => {
+    const pi = fakePi();
+    registerMeter(pi.api, () => false);
+    const turnCtx = { model: { cost: RATES } };
+    await pi.handlers.turn_end(assistantTurn({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }), turnCtx);
+    await pi.handlers.agent_settled(
+      {},
+      {
+        getContextUsage: () => ({ tokens: 100, contextWindow: 200, percent: 50 }),
+      },
+    );
+    expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 });
