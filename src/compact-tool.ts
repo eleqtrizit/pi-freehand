@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { isFreehandEnabled } from "./enablement.ts";
 
 /**
  * The compact tool: the model's handle on its own context.
@@ -23,7 +24,11 @@ export function isCompactRequested(): boolean {
   return compactRequested;
 }
 
-export function registerCompactTool(pi: ExtensionAPI): void {
+export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): void {
+  pi.on("session_start", () => {
+    compactRequested = false;
+  });
+
   pi.registerTool({
     name: "compact",
     label: "Compact context",
@@ -55,9 +60,9 @@ export function registerCompactTool(pi: ExtensionAPI): void {
       return;
     }
     compactRequested = false;
-    // Await the compaction by wrapping its fire-and-forget callbacks in a
-    // promise: printer modes exit when the prompt loop finishes, which would
-    // otherwise race this compaction and kill it mid-flight.
+    if (!isEnabled()) {
+      return;
+    }
     let finished = false;
     await new Promise<void>((resolve) => {
       ctx.compact({

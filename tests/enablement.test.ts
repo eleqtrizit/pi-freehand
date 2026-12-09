@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -46,6 +46,31 @@ describe("read/write settings", () => {
     expect(parsed.theme).toBe("dark");
     expect(parsed.freehand).toEqual({ note: "keep", enabled: true });
     expect(readEnabledFromSettings(path)).toBe(true);
+  });
+
+  it("throws and leaves the file untouched when settings.json is invalid JSON", () => {
+    const path = tempSettings("{ not json");
+    expect(() => writeEnabledToSettings(true, path)).toThrow();
+    expect(readFileSync(path, "utf8")).toBe("{ not json");
+  });
+
+  it("throws and leaves the file untouched when the root is not an object", () => {
+    const path = tempSettings("[1, 2]");
+    expect(() => writeEnabledToSettings(true, path)).toThrow(/JSON object/);
+    expect(readFileSync(path, "utf8")).toBe("[1, 2]");
+  });
+
+  it("replaces a non-object freehand value", () => {
+    const path = tempSettings('{"freehand": "yes"}');
+    writeEnabledToSettings(true, path);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ freehand: { enabled: true } });
+  });
+
+  it("creates missing parent directories and writes the file", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "enablement-test-")), "nested", "dir", "settings.json");
+    writeEnabledToSettings(true, path);
+    expect(existsSync(path)).toBe(true);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ freehand: { enabled: true } });
   });
 });
 

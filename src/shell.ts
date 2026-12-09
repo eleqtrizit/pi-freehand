@@ -45,7 +45,7 @@ export function buildCommandStatus(
 function appendToText(content: { type: string; text?: string }[], addition: string): void {
   const textBlock = content.find((block) => block.type === "text");
   if (textBlock) {
-    textBlock.text = `${textBlock.text}${addition}`;
+    textBlock.text = `${textBlock.text ?? ""}${addition}`;
   } else {
     content.unshift({ type: "text", text: addition });
   }

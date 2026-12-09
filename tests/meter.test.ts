@@ -46,6 +46,18 @@ describe("buildMeterText", () => {
     expect(text).toContain("unknown");
     expect(text).toContain("5s");
   });
+
+  it("emits no NaN or Infinity when the window size is zero", () => {
+    const text = buildMeterText({
+      contextTokens: 1_000,
+      contextWindow: 0,
+      lastUsage: null,
+      estimatedCostUsd: 0,
+      elapsedMs: 0,
+    });
+    expect(text).toContain("1,000 tokens");
+    expect(text).not.toMatch(/NaN|Infinity/);
+  });
 });
 
 function fakePi() {

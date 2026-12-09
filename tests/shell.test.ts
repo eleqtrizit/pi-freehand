@@ -82,4 +82,13 @@ describe("registerShellTool", () => {
     const result = await runTool(pi.tools[0], "echo hello", 50);
     expect(result.content[0].text).toBe("hello\n");
   });
+
+  it("never produces the string 'undefined' when a text block has no text", async () => {
+    const pi = fakePi();
+    registerShellTool(pi.api, process.cwd(), () => true);
+    const result = await runTool(pi.tools[0], "printf ''", 50);
+    const text = result.content.find((b) => b.type === "text")?.text ?? "";
+    expect(text).not.toContain("undefined");
+    expect(text).toMatch(/\[command took \d+\.\d+s; context 50% of window\]$/);
+  });
 });

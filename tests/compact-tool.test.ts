@@ -83,7 +83,7 @@ describe("registerCompactTool", () => {
 
   it("fires the deferred compaction once, after the run settles, and awaits it", async () => {
     const pi = fakePi();
-    registerCompactTool(pi.api);
+    registerCompactTool(pi.api, () => true);
     const agentCtx = fakeAgentCtx();
     agentCtx.completeNextCompact();
 
@@ -108,7 +108,7 @@ describe("registerCompactTool", () => {
 
   it("onComplete queues a prompt-free continuation message for the model", async () => {
     const pi = fakePi();
-    registerCompactTool(pi.api);
+    registerCompactTool(pi.api, () => true);
     const agentCtx = fakeAgentCtx();
     agentCtx.completeNextCompact();
 
@@ -124,7 +124,7 @@ describe("registerCompactTool", () => {
 
   it("onError reports the failure to the user without quiet loss", async () => {
     const pi = fakePi();
-    registerCompactTool(pi.api);
+    registerCompactTool(pi.api, () => true);
     const agentCtx = fakeAgentCtx();
     agentCtx.failNextCompact("window too small");
 
@@ -134,5 +134,33 @@ describe("registerCompactTool", () => {
     expect(agentCtx.notify).toHaveBeenCalledWith(expect.stringContaining("window too small"), "error");
     // No continuation message when compaction failed.
     expect(pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("isEnabled() returning false skips compaction without consuming a pending request silently", async () => {
+    const pi = fakePi();
+    registerCompactTool(pi.api, () => false);
+    const agentCtx = fakeAgentCtx();
+
+    await callCompactTool(pi);
+    await pi.handlers.agent_settled({}, agentCtx);
+
+    expect(agentCtx.compact).not.toHaveBeenCalled();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("session_start clears a pending compact request", async () => {
+    const pi = fakePi();
+    registerCompactTool(pi.api, () => true);
+    const agentCtx = fakeAgentCtx();
+    agentCtx.completeNextCompact();
+
+    await callCompactTool(pi);
+    expect(isCompactRequested()).toBe(true);
+
+    await pi.handlers.session_start?.({}, agentCtx);
+    expect(isCompactRequested()).toBe(false);
+
+    await pi.handlers.agent_settled({}, agentCtx);
+    expect(agentCtx.compact).not.toHaveBeenCalled();
   });
 });

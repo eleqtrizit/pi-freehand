@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 /**
@@ -37,18 +37,37 @@ export function readEnabledFromSettings(path: string = globalSettingsPath()): bo
 
 /**
  * Writes the permanent flag into the global settings.json, preserving every
- * other key. Throws when the write fails; the caller reports the error.
+ * other key. Throws when the existing file is unreadable, malformed, or not a
+ * JSON object, so it is never overwritten; also throws when the write fails; the caller reports the error.
  */
 export function writeEnabledToSettings(enabled: boolean, path: string = globalSettingsPath()): void {
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  } catch {
-    parsed = {};
-  }
-  parsed.freehand = { ...(parsed.freehand as object | undefined), enabled };
+  const parsed = readSettingsRoot(path);
+  const existing = isPlainObject(parsed.freehand) ? parsed.freehand : {};
+  parsed.freehand = { ...existing, enabled };
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`);
   settingsEnabled = enabled;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readSettingsRoot(path: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {};
+    }
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPlainObject(parsed)) {
+    throw new Error(`${path} must contain a JSON object at the root.`);
+  }
+  return parsed;
 }
 
 /** Loads the permanent flag at extension load. */

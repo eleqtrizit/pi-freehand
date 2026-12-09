@@ -106,7 +106,11 @@ export default function registerFreehand(pi: ExtensionAPI) {
   const applyToolPolicy = () => {
     const current = pi.getActiveTools();
     if (isFreehandEnabled()) {
-      pi.setActiveTools(withoutDisabledTools(current));
+      const next = withoutDisabledTools(current);
+      if (!next.includes(COMPACT_TOOL_NAME)) {
+        next.push(COMPACT_TOOL_NAME);
+      }
+      pi.setActiveTools(next);
       cliGuidelines = buildCliGuidelines(findInstalledClis(PREFERRED_CLIS));
     } else {
       const restored = new Set(baselineToolsOr(current));
@@ -159,9 +163,6 @@ export default function registerFreehand(pi: ExtensionAPI) {
     applyToolPolicy();
   });
 
-  // Replace pi's guideline bullets with pi-freehand's tool-reality guidance.
-  // The rest of the prompt (preamble, tool list, docs, AGENTS.md, skills)
-  // stays; pi diffs the changed "rules" section and patches it in place.
   pi.on("before_agent_start", async (event) => {
     if (!isFreehandEnabled()) {
       return;
@@ -177,9 +178,6 @@ export default function registerFreehand(pi: ExtensionAPI) {
     event.systemPromptOptions.toolGuidelines = {};
   });
 
-  // Every compaction (compact tool, manual /compact, threshold, overflow
-  // recovery) uses summarizer instructions the model writes itself. On any
-  // failure, fall back to pi's default compaction. Inactive when disabled.
   pi.on("session_before_compact", async (event, ctx) => {
     if (!isFreehandEnabled()) {
       return undefined;

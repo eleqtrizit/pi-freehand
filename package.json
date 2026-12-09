@@ -4,9 +4,9 @@
   "description": "A Freehand-style pi extension: one bash tool, a descriptive runtime prompt, a per-turn meter, and model-authored compaction whose prompt is never stored in session history.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/YOUR_USERNAME/pi-freehand.git"
+    "url": "git+https://github.com/eleqtrizit/pi-freehand.git"
   },
-  "author": "Your Name",
+  "author": "Agustin Rivera",
   "license": "MIT",
   "keywords": [
     "pi-package"
@@ -14,7 +14,6 @@
   "main": "extensions/index.ts",
   "files": [
     "extensions",
-    "skills",
     "src",
     "package.json",
     "README.md"
@@ -45,12 +44,9 @@
     "vitest": "^4.0.18"
   },
   "pi": {
-    "image": "https://raw.githubusercontent.com/YOUR_USERNAME/pi-freehand/main/extension-icon.png",
+    "image": "https://raw.githubusercontent.com/eleqtrizit/pi-freehand/main/extension-icon.png",
     "extensions": [
       "extensions/index.ts"
-    ],
-    "skills": [
-      "skills"
     ]
   }
 }

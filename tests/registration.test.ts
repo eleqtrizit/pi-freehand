@@ -33,7 +33,7 @@ function fakePi(
       ) => {
         commands[name] = options;
       },
-      getActiveTools: () => activeTools,
+      getActiveTools: () => active ?? activeTools,
       setActiveTools: (names: string[]) => {
         active = names;
       },
@@ -135,8 +135,24 @@ describe("registerFreehand enablement", () => {
     const ctx = commandCtx(enableSession);
     await pi.commands.freehand.handler("", ctx);
     expect(pi.tools.map((t) => t.name)).toEqual([platformShellTool(), "compact"]);
-    expect(pi.activeTools).toEqual([platformShellTool(), "compact", "web_search"]);
+    expect(pi.activeTools).toEqual([platformShellTool(), "web_search", "compact"]);
     expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("this session only"), "info");
+  });
+
+  it("keeps compact active after enable, disable, and re-enable in the same session", async () => {
+    const pi = fakePi();
+    registerFreehand(pi.api);
+    await pi.handlers.session_start();
+
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
+    expect(pi.activeTools).toContain("compact");
+
+    await pi.commands.freehand.handler("", commandCtx(disableSession));
+    expect(pi.activeTools).not.toContain("compact");
+
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
+    expect(pi.activeTools).toContain("compact");
+    expect(pi.activeTools).not.toContain("read");
   });
 
   it("/freehand refuses the menu in non-interactive modes", async () => {

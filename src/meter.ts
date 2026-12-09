@@ -48,11 +48,13 @@ function formatElapsed(ms: number): string {
 /** Pure builder: the meter text the model reads. */
 export function buildMeterText(facts: MeterFacts): string {
   const context =
-    facts.contextTokens != null
+    facts.contextTokens != null && facts.contextWindow > 0
       ? `${facts.contextTokens.toLocaleString("en-US")} / ${facts.contextWindow.toLocaleString("en-US")} tokens (${Math.round(
           (facts.contextTokens / facts.contextWindow) * 100,
         )}% of window)`
-      : `unknown (right after compaction); window is ${facts.contextWindow.toLocaleString("en-US")} tokens`;
+      : facts.contextTokens != null
+        ? `${facts.contextTokens.toLocaleString("en-US")} tokens (window size unknown)`
+        : `unknown (right after compaction); window is ${facts.contextWindow.toLocaleString("en-US")} tokens`;
   const usage = facts.lastUsage
     ? ` Last request: ${facts.lastUsage.input.toLocaleString("en-US")} input` +
       ` (${facts.lastUsage.cacheRead.toLocaleString("en-US")} served from cache), ` +
