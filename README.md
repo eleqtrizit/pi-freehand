@@ -10,6 +10,8 @@ Use it with a frontier model. The extension removes the scaffolding that helps w
 pi install https://github.com/eleqtrizit/pi-freehand
 ```
 
+> **Warning:** Loading this extension disables every tool except `bash` and `compact`, including read, edit, write, search tools, skills' tools, and MCP tools. It also replaces pi's full system prompt, dropping AGENTS.md guidance, skill listings, and runtime rules from the model's context. The model must do everything through the shell that the harness normally does for it. Disable the extension to restore the normal loadout and prompt.
+
 ## What it does
 
 - **One bash tool.** Registers pi's built-in `bash` under its own name (real renderer, model-set timeouts, output truncation) and deactivates every other tool. Every result ends with a status line: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &`.
