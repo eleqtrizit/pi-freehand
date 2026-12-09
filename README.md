@@ -4,6 +4,12 @@ A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension
 
 Use it with a frontier model. The extension removes the scaffolding that helps weak models and constrains strong ones.
 
+## Quickstart
+
+```bash
+pi install https://github.com/eleqtrizit/pi-freehand
+```
+
 ## What it does
 
 - **One bash tool.** Registers pi's built-in `bash` under its own name (real renderer, model-set timeouts, output truncation) and deactivates every other tool. Every result ends with a status line: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &`.
@@ -19,7 +25,7 @@ The compaction prompt exists only inside the two side calls. It is never a tool 
 
 If the context grows past the window before compaction happens, pi's built-in recovery applies: it omits the failed assistant attempt, compacts from the last point that still fit, and retries the interrupted work on the compacted base. Our hook makes that recovery use the model-authored prompt, so the model sees its own history at that point and decides what survives. This path was verified against the pi 1.8.0 source in `docs/spikes.md`.
 
-## Install
+## Running from a checkout
 
 Run directly:
 
