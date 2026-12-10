@@ -6,5 +6,5 @@ if [ -f "Justfile" ] || [ -f "justfile" ]; then
     exec just lint
   fi
   echo "just not on PATH; using npx just (bundled via the rust-just devDependency)"
-  exec npx just lint
+  exec npx --no-install just lint
 fi

@@ -58,6 +58,8 @@ describe("read/write settings", () => {
     expect(readEnabledFromSettings(tempSettings('{"freehand": {"enabled": false}}'))).toBe(false);
     expect(readEnabledFromSettings(tempSettings('{"freehand": {"enabled": "true"}}'))).toBe(false);
     expect(readEnabledFromSettings(tempSettings('{"freehand": {"enabled": 1}}'))).toBe(false);
+    expect(readEnabledFromSettings(tempSettings("null"))).toBe(false);
+    expect(readEnabledFromSettings(tempSettings("[1, 2]"))).toBe(false);
     expect(readEnabledFromSettings(tempSettings("not json"))).toBe(false);
   });
 
@@ -96,6 +98,15 @@ describe("read/write settings", () => {
     expect(statSync(targetPath).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(targetPath, "utf8"))).toEqual({ theme: "dark", freehand: { enabled: true } });
     expect(readdirSync(targetDir)).toEqual(["real-settings.json"]);
+
+    const danglingDir = createTempDir();
+    const danglingLink = join(danglingDir, "settings.json");
+    symlinkSync("nested/target.json", danglingLink);
+    writeEnabledToSettings(true, danglingLink);
+    expect(lstatSync(danglingLink).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(join(danglingDir, "nested", "target.json"), "utf8"))).toEqual({
+      freehand: { enabled: true },
+    });
   });
 
   it("throws and leaves the file untouched when settings.json is invalid JSON", () => {
@@ -189,8 +200,13 @@ describe("createEnablementState", () => {
     expect(state.isFreehandEnabled()).toBe(true);
   });
 
-  it("an unknown choice changes nothing", () => {
+  it("leaves in-memory state unchanged on write failure and unknown menu choices", () => {
+    const brokenPath = tempSettings("{ broken");
     const state = createEnablementState();
-    expect(state.applyMenuChoice("nonsense")).toBeUndefined();
+    expect(() => state.applyMenuChoice(enablePermanent, brokenPath)).toThrow();
+    expect(state.isFreehandEnabled()).toBe(false);
+
+    expect(state.applyMenuChoice("nonsense", brokenPath)).toBeUndefined();
+    expect(state.isFreehandEnabled()).toBe(false);
   });
 });

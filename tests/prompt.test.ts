@@ -18,14 +18,16 @@ describe("buildPromptGuidelines", () => {
     const guidelines = buildPromptGuidelines(FACTS).join("\n");
     expect(guidelines).toContain("bash is your one shell tool");
     expect(guidelines).toContain("shell commands for all file work");
+    expect(guidelines).toContain("cat, sed, ls, grep");
     expect(guidelines).toContain("nohup");
   });
 
-  it("uses PowerShell commands and detach guidance on Windows", () => {
+  it("uses PowerShell commands and Start-Process detach guidance on Windows", () => {
     const guidelines = buildPromptGuidelines({ ...FACTS, platform: "win32", shellName: "PowerShell" }).join("\n");
     expect(guidelines).toContain("PowerShell is your one shell tool");
-    expect(guidelines).toContain("Get-Content");
+    expect(guidelines).toContain("Get-Content, Set-Content, Get-ChildItem, Select-String");
     expect(guidelines).toContain("Start-Process");
+    expect(guidelines).not.toContain("Start-Job");
     expect(guidelines).not.toContain("nohup");
   });
 

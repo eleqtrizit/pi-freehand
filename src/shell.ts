@@ -13,7 +13,7 @@ export function platformShellTool(platform: NodeJS.Platform = process.platform):
 }
 
 function formatContextStatus(contextUsage: ContextUsage | undefined): string {
-  if (contextUsage === undefined || !(contextUsage.contextWindow > 0)) {
+  if (contextUsage === undefined || !Number.isFinite(contextUsage.contextWindow) || !(contextUsage.contextWindow > 0)) {
     return "context window unknown";
   }
   if (typeof contextUsage.percent === "number" && Number.isFinite(contextUsage.percent)) {
@@ -30,7 +30,7 @@ export function buildCommandStatus(
   contextUsage: ContextUsage | undefined,
 ): string {
   const time =
-    typeof wallTimeSeconds === "number" && Number.isFinite(wallTimeSeconds)
+    typeof wallTimeSeconds === "number" && Number.isFinite(wallTimeSeconds) && wallTimeSeconds >= 0
       ? `${wallTimeSeconds.toFixed(1)}s`
       : "unknown time";
   return `[command took ${time}; ${formatContextStatus(contextUsage)}]`;
@@ -41,10 +41,22 @@ function insertStatusIntoText(text: string, status: string, details?: BashToolDe
   if (details?.truncation?.truncated && footerMarker && text.endsWith("]")) {
     const footerStart = text.lastIndexOf("\n\n[");
     if (footerStart !== -1 && text.slice(footerStart).includes(footerMarker)) {
+      if (footerStart === 0) {
+        return `${status}${text}`;
+      }
       return `${text.slice(0, footerStart)}\n\n${status}${text.slice(footerStart)}`;
     }
   }
   return text ? `${text}\n\n${status}` : status;
+}
+
+function lastTextBlockIndex(content: (TextContent | ImageContent)[]): number {
+  for (let index = content.length - 1; index >= 0; index -= 1) {
+    if (content[index]?.type === "text") {
+      return index;
+    }
+  }
+  return -1;
 }
 
 export function withStatusLineContent(
@@ -52,7 +64,7 @@ export function withStatusLineContent(
   status: string,
   details?: BashToolDetails | PowerShellToolDetails,
 ): (TextContent | ImageContent)[] {
-  const textIndex = content.findIndex((block) => block.type === "text");
+  const textIndex = lastTextBlockIndex(content);
   if (textIndex === -1) {
     return [{ type: "text", text: status }, ...content];
   }

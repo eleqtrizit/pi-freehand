@@ -177,8 +177,73 @@ describe("registerCompactTool", () => {
     expect(agentCtx.notify).not.toHaveBeenCalled();
     const [message, options] = pi.sendMessage.mock.calls[0];
     expect(message.customType).toBe("pi-freehand-compaction-done");
+    expect(message.display).toBe(true);
     expect(message.content).toContain("Compaction completed");
     expect(options).toEqual({ triggerTurn: true });
+  });
+
+  it("ignores a late onComplete after onError and deduplicates repeated execute() calls in one turn", async () => {
+    const pi = fakePi();
+    registerCompactTool(pi.api, () => true);
+    const agentCtx = fakeAgentCtx("rpc");
+    agentCtx.onCompact((options) => {
+      options.onError?.(new Error("failed first"));
+      options.onComplete?.();
+    });
+
+    await callCompactTool(pi);
+    await callCompactTool(pi);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, agentCtx);
+
+    expect(agentCtx.compact).toHaveBeenCalledTimes(1);
+    expect(agentCtx.notify).toHaveBeenCalledWith(expect.stringContaining("failed first"), "error");
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("resolves agent_settled cleanly even if callbacks or sync error notifications throw on a disposed runner", async () => {
+    const pi = fakePi();
+    pi.sendMessage.mockImplementation(() => {
+      throw new Error("Extension runner is no longer active");
+    });
+    registerCompactTool(pi.api, () => true);
+
+    const completeCtx = fakeAgentCtx("rpc");
+    completeCtx.completeNextCompact();
+    await callCompactTool(pi);
+    await expect(
+      pi.emit("agent_settled", { type: "agent_settled", aborted: false }, completeCtx),
+    ).resolves.toBeUndefined();
+
+    const errorCtx = {
+      get mode(): "rpc" {
+        throw new Error("Extension runner is no longer active");
+      },
+      compact: vi.fn((options: CompactCallbacks) => options.onError?.(new Error("boom"))),
+      ui: {
+        notify: vi.fn(() => {
+          throw new Error("Extension runner is no longer active");
+        }),
+      },
+    };
+    await callCompactTool(pi);
+    await expect(
+      pi.emit("agent_settled", { type: "agent_settled", aborted: false }, errorCtx),
+    ).resolves.toBeUndefined();
+
+    const syncCtx = {
+      mode: "rpc" as const,
+      compact: vi.fn(() => {
+        throw "raw string error";
+      }),
+      ui: {
+        notify: vi.fn(() => {
+          throw new Error("Extension runner is no longer active");
+        }),
+      },
+    };
+    await callCompactTool(pi);
+    await expect(pi.emit("agent_settled", { type: "agent_settled", aborted: false }, syncCtx)).resolves.toBeUndefined();
+    expect(syncCtx.ui.notify).toHaveBeenCalledWith("Compaction failed: raw string error", "error");
   });
 
   it("onError notifies in non-TUI modes, suppresses duplicate errors in TUI, and suppresses cancellations", async () => {

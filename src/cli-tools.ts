@@ -17,7 +17,19 @@ function windowsExtensions(pathExt: string | undefined = process.env.PATHEXT): s
   return [...new Set([...base, ".ps1"])];
 }
 
-function isExecutableFile(candidate: string): boolean {
+function isExecutableFile(candidate: string, platform: NodeJS.Platform): boolean {
+  if (platform === "win32") {
+    try {
+      accessSync(candidate, constants.F_OK);
+    } catch {
+      return false;
+    }
+    try {
+      return !statSync(candidate).isDirectory();
+    } catch {
+      return true;
+    }
+  }
   try {
     if (!statSync(candidate).isFile()) {
       return false;
@@ -29,17 +41,18 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
-function normalizePathDir(dir: string): string {
+function normalizePathDir(dir: string, platform: NodeJS.Platform): string {
   const trimmed = dir.trim();
-  if (process.platform === "win32" && trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed.slice(1, -1);
+  if (platform === "win32" && trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).trim();
   }
   return trimmed;
 }
 
-function executableCandidates(name: string, dir: string): string[] {
-  if (process.platform === "win32") {
-    return windowsExtensions().map((ext) => join(dir, `${name}${ext}`));
+function executableCandidates(name: string, dir: string, platform: NodeJS.Platform, winExts: string[]): string[] {
+  if (platform === "win32") {
+    const allowedExts = name === "tree" ? winExts.filter((ext) => ext !== ".com") : winExts;
+    return allowedExts.map((ext) => join(dir, `${name}${ext}`));
   }
   return [join(dir, name)];
 }
@@ -50,11 +63,24 @@ function defaultPathDirs(): string[] {
   return [managedBin, ...envDirs];
 }
 
-export function findInstalledClis(names: readonly string[], pathDirs?: string[]): Set<string> {
-  const dirs = (pathDirs ?? defaultPathDirs()).map(normalizePathDir).filter(Boolean);
+export interface FindCliOptions {
+  platform?: NodeJS.Platform;
+  pathExt?: string;
+}
+
+export function findInstalledClis(
+  names: readonly string[],
+  pathDirs?: string[],
+  options?: FindCliOptions,
+): Set<string> {
+  const platform = options?.platform ?? process.platform;
+  const winExts = platform === "win32" ? windowsExtensions(options?.pathExt) : [];
+  const dirs = (pathDirs ?? defaultPathDirs()).map((dir) => normalizePathDir(dir, platform)).filter(Boolean);
   const installed = new Set<string>();
   for (const name of names) {
-    const found = dirs.some((dir) => executableCandidates(name, dir).some(isExecutableFile));
+    const found = dirs.some((dir) =>
+      executableCandidates(name, dir, platform, winExts).some((candidate) => isExecutableFile(candidate, platform)),
+    );
     if (found) {
       installed.add(name);
     }

@@ -72,9 +72,9 @@ function fakeEvent(overrides?: {
       tokensBefore: 12345,
       previousSummary: overrides?.previousSummary,
       fileOps: overrides?.fileOps ?? {
-        read: new Set(["src/login.ts", "src/shared.ts"]),
-        written: new Set(["src/login.test.ts"]),
-        edited: new Set(["src/shared.ts", "src/login.test.ts"]),
+        read: new Set(["src/z-read.ts", "src/shared.ts", "src/a-read.ts"]),
+        written: new Set(["src/z-written.ts"]),
+        edited: new Set(["src/shared.ts", "src/a-edited.ts", "src/z-written.ts"]),
       },
       settings: {
         enabled: true,
@@ -88,18 +88,22 @@ function fakeEvent(overrides?: {
 function capturingDeps(
   authorResponse: AssistantMessage,
   summaryResponse: AssistantMessage,
-): CompactionDeps & { authorRequests: string[]; summarizerRequests: string[] } {
+): CompactionDeps & { authorRequests: string[]; summarizerRequests: string[]; signals: AbortSignal[] } {
   const authorRequests: string[] = [];
   const summarizerRequests: string[] = [];
+  const signals: AbortSignal[] = [];
   return {
     authorRequests,
     summarizerRequests,
-    authorPrompt: async (text) => {
+    signals,
+    authorPrompt: async (text, signal) => {
       authorRequests.push(text);
+      signals.push(signal);
       return authorResponse;
     },
-    summarize: async (text) => {
+    summarize: async (text, signal) => {
       summarizerRequests.push(text);
+      signals.push(signal);
       return summaryResponse;
     },
   };
@@ -116,8 +120,11 @@ describe("message builders", () => {
     expect(message).toContain("<user-focus>\npreserve SQL queries\n</user-focus>");
   });
 
-  it("side call A omits user-focus when customInstructions is empty or whitespace", () => {
-    expect(buildPromptAuthorMessage("[User]: hi", undefined, "   ")).not.toContain("<user-focus>");
+  it("side call A omits user-focus and previous-summary when empty or absent", () => {
+    const prompt = buildPromptAuthorMessage("[User]: hi", undefined, "   ");
+    expect(prompt).not.toContain("<user-focus>");
+    expect(prompt).not.toContain("<previous-summary>");
+    expect(buildSummarizerMessage("MY PROMPT", "[User]: hi", undefined)).not.toContain("<previous-summary>");
   });
 
   it("side call B carries the model prompt and previous summary without canned sections", () => {
@@ -145,31 +152,34 @@ describe("modelAuthoredCompaction", () => {
     const authorUsage = makeUsage({
       input: 1000,
       output: 200,
+      cacheRead: 300,
       cacheWrite: 100,
       cacheWrite1h: 50,
       reasoning: 40,
-      totalTokens: 1300,
+      totalTokens: 1600,
       cost: {
         input: 0.01,
         output: 0.02,
-        cacheRead: 0,
+        cacheRead: 0.003,
         cacheWrite: 0.001,
-        total: 0.031,
+        total: 0.034,
         totalFromProvider: true,
       },
     });
     const summaryUsage = makeUsage({
       input: 1500,
       output: 400,
+      cacheRead: 200,
+      cacheWrite: 50,
       reasoning: 60,
       imageOutput: 10,
-      totalTokens: 1900,
+      totalTokens: 2150,
       cost: {
         input: 0.015,
         output: 0.04,
-        cacheRead: 0,
-        cacheWrite: 0,
-        total: 0.055,
+        cacheRead: 0.002,
+        cacheWrite: 0.0005,
+        total: 0.0575,
         totalFromProvider: true,
       },
     });
@@ -177,50 +187,75 @@ describe("modelAuthoredCompaction", () => {
       fakeAssistant("MY COMPACTION PROMPT", {
         content: [
           { type: "thinking", thinking: "internal reasoning" },
-          { type: "text", text: "MY COMPACTION PROMPT" },
+          { type: "text", text: "MY COMPACTION" },
+          { type: "text", text: "PROMPT" },
         ],
         usage: authorUsage,
       }),
       fakeAssistant("THE SUMMARY", { usage: summaryUsage }),
     );
-    const result = await modelAuthoredCompaction(
-      fakeEvent({
-        previousSummary: "prior summary",
-        customInstructions: "keep migration IDs",
-        turnPrefixMessages: [fakeUserMessage("prefix step")],
-      }),
-      deps,
-    );
+    const event = fakeEvent({
+      previousSummary: "prior summary",
+      customInstructions: "keep migration IDs",
+      turnPrefixMessages: [fakeUserMessage("prefix step")],
+    });
+    const result = await modelAuthoredCompaction(event, deps);
 
     expect(result.compaction?.summary).toBe("THE SUMMARY");
     expect(result.compaction?.firstKeptEntryId).toBe("kept-1");
     expect(result.compaction?.tokensBefore).toBe(12345);
     expect(result.compaction?.details).toEqual({
-      readFiles: ["src/login.ts"],
-      modifiedFiles: ["src/login.test.ts", "src/shared.ts"],
+      readFiles: ["src/a-read.ts", "src/z-read.ts"],
+      modifiedFiles: ["src/a-edited.ts", "src/shared.ts", "src/z-written.ts"],
     });
     expect(result.compaction?.usage).toMatchObject({
       input: 2500,
       output: 600,
-      cacheWrite: 100,
+      cacheRead: 500,
+      cacheWrite: 150,
       cacheWrite1h: 50,
       reasoning: 100,
       imageOutput: 10,
-      totalTokens: 3200,
+      totalTokens: 3750,
       cost: {
         input: expect.closeTo(0.025, 6),
         output: expect.closeTo(0.06, 6),
-        total: expect.closeTo(0.086, 6),
+        cacheRead: expect.closeTo(0.005, 6),
+        cacheWrite: expect.closeTo(0.0015, 6),
+        total: expect.closeTo(0.0915, 6),
         totalFromProvider: true,
       },
     });
+    expect(deps.signals).toEqual([event.signal, event.signal]);
 
     expect(deps.authorRequests[0]).toContain("prior summary");
     expect(deps.authorRequests[0]).toContain("prefix step");
     expect(deps.authorRequests[0]).toContain("<user-focus>\nkeep migration IDs\n</user-focus>");
-    expect(deps.summarizerRequests[0]).toContain("MY COMPACTION PROMPT");
+    expect(deps.summarizerRequests[0]).toContain("MY COMPACTION\nPROMPT");
     expect(deps.summarizerRequests[0]).toContain("prior summary");
     expect(deps.summarizerRequests[0]).toContain("prefix step");
+  });
+
+  it("omits optional usage keys when absent and keeps kept-tail branchEntries out of side calls", async () => {
+    const event = fakeEvent();
+    event.branchEntries = [
+      {
+        type: "message",
+        id: "kept-1",
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: fakeUserMessage("KEPT TAIL SECRET MESSAGE"),
+      },
+    ];
+    const deps = capturingDeps(fakeAssistant("MY PROMPT"), fakeAssistant("THE SUMMARY"));
+    const result = await modelAuthoredCompaction(event, deps);
+
+    expect(deps.authorRequests[0]).not.toContain("KEPT TAIL SECRET MESSAGE");
+    expect(deps.summarizerRequests[0]).not.toContain("KEPT TAIL SECRET MESSAGE");
+    const usage = result.compaction?.usage;
+    expect(usage && "cacheWrite1h" in usage).toBe(false);
+    expect(usage && "reasoning" in usage).toBe(false);
+    expect(usage && "imageOutput" in usage).toBe(false);
   });
 
   it("marks combined usage totalFromProvider false unless both side calls are provider-billed", async () => {
@@ -266,38 +301,63 @@ describe("modelAuthoredCompaction", () => {
     expect(deps.summarizerRequests).toHaveLength(0);
   });
 
-  it("returns { cancel: true } when aborted during stage A or stage B", async () => {
-    const stageAController = new AbortController();
-    const stageADeps: CompactionDeps = {
+  it("returns { cancel: true } when aborted via signal or stopReason independently and skips stage B on stage A abort", async () => {
+    const signalController = new AbortController();
+    let stageBCalls = 0;
+    const stageASignalDeps: CompactionDeps = {
       authorPrompt: async () => {
-        stageAController.abort();
-        return fakeAssistant("PARTIAL PROMPT", { stopReason: "aborted" });
+        signalController.abort();
+        return fakeAssistant("PARTIAL PROMPT", { stopReason: "stop" });
       },
-      summarize: async () => fakeAssistant("UNREACHABLE"),
+      summarize: async () => {
+        stageBCalls += 1;
+        return fakeAssistant("UNREACHABLE");
+      },
     };
-    expect(await modelAuthoredCompaction(fakeEvent({ signal: stageAController.signal }), stageADeps)).toEqual({
+    expect(await modelAuthoredCompaction(fakeEvent({ signal: signalController.signal }), stageASignalDeps)).toEqual({
       cancel: true,
     });
+    expect(stageBCalls).toBe(0);
+
+    const stageAStopReasonDeps = capturingDeps(
+      fakeAssistant("PARTIAL PROMPT", { stopReason: "aborted" }),
+      fakeAssistant("UNREACHABLE"),
+    );
+    expect(await modelAuthoredCompaction(fakeEvent(), stageAStopReasonDeps)).toEqual({ cancel: true });
+    expect(stageAStopReasonDeps.summarizerRequests).toHaveLength(0);
+
+    const stageBStopReasonDeps = capturingDeps(
+      fakeAssistant("MY PROMPT"),
+      fakeAssistant("PARTIAL SUMMARY", { stopReason: "aborted" }),
+    );
+    expect(await modelAuthoredCompaction(fakeEvent(), stageBStopReasonDeps)).toEqual({ cancel: true });
 
     const stageBController = new AbortController();
-    const stageBDeps: CompactionDeps = {
+    const stageBSignalDeps: CompactionDeps = {
       authorPrompt: async () => fakeAssistant("MY PROMPT"),
       summarize: async () => {
         stageBController.abort();
-        return fakeAssistant("PARTIAL SUMMARY", { stopReason: "aborted" });
+        return fakeAssistant("PARTIAL SUMMARY", { stopReason: "stop" });
       },
     };
-    expect(await modelAuthoredCompaction(fakeEvent({ signal: stageBController.signal }), stageBDeps)).toEqual({
+    expect(await modelAuthoredCompaction(fakeEvent({ signal: stageBController.signal }), stageBSignalDeps)).toEqual({
       cancel: true,
     });
   });
 
-  it("throws when either side call resolves with stopReason error, length, or tool calls", async () => {
+  it("throws when either side call resolves with stopReason error, length, or tool calls and skips stage B after stage A failure", async () => {
     const errorDeps = capturingDeps(
       fakeAssistant("partial text", { stopReason: "error", errorMessage: "rate limited" }),
       fakeAssistant("THE SUMMARY"),
     );
     await expect(modelAuthoredCompaction(fakeEvent(), errorDeps)).rejects.toThrow("rate limited");
+    expect(errorDeps.summarizerRequests).toHaveLength(0);
+
+    const unknownErrorDeps = capturingDeps(
+      fakeAssistant("partial text", { stopReason: "error" }),
+      fakeAssistant("THE SUMMARY"),
+    );
+    await expect(modelAuthoredCompaction(fakeEvent(), unknownErrorDeps)).rejects.toThrow("Unknown error");
 
     const lengthDeps = capturingDeps(
       fakeAssistant("MY PROMPT"),
@@ -314,8 +374,8 @@ describe("modelAuthoredCompaction", () => {
     await expect(modelAuthoredCompaction(fakeEvent(), toolCallDeps)).rejects.toThrow("tool calls");
   });
 
-  it("propagates side-call rejections so the caller can fall back", async () => {
-    const deps: CompactionDeps = {
+  it("propagates stage A and stage B rejections so the caller can fall back", async () => {
+    const stageADeps: CompactionDeps = {
       authorPrompt: () => {
         throw new Error("api down");
       },
@@ -323,7 +383,15 @@ describe("modelAuthoredCompaction", () => {
         throw new Error("unreachable");
       },
     };
-    await expect(modelAuthoredCompaction(fakeEvent(), deps)).rejects.toThrow("api down");
+    await expect(modelAuthoredCompaction(fakeEvent(), stageADeps)).rejects.toThrow("api down");
+
+    const stageBDeps: CompactionDeps = {
+      authorPrompt: async () => fakeAssistant("MY PROMPT"),
+      summarize: async () => {
+        throw new Error("summary timeout");
+      },
+    };
+    await expect(modelAuthoredCompaction(fakeEvent(), stageBDeps)).rejects.toThrow("summary timeout");
   });
 
   it("handles overflow-triggered compaction the same as manual compaction", async () => {

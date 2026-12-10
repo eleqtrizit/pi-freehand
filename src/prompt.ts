@@ -6,8 +6,8 @@ export interface RuntimeFacts {
 
 export function buildPromptGuidelines(facts: RuntimeFacts, cliGuidelines: string[] = []): string[] {
   const isPowerShell = facts.shellName === "PowerShell";
-  const fileExamples = isPowerShell ? "Get-Content, Set-Content, Get-ChildItem, rg" : "cat, sed, ls, rg";
-  const detachHint = isPowerShell ? "Start-Process or Start-Job redirected to a log file" : "nohup into a log file";
+  const fileExamples = isPowerShell ? "Get-Content, Set-Content, Get-ChildItem, Select-String" : "cat, sed, ls, grep";
+  const detachHint = isPowerShell ? "Start-Process redirected to a log file" : "nohup into a log file";
 
   return [
     `Today is ${facts.date} (platform: ${facts.platform})`,

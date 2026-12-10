@@ -68,12 +68,22 @@ describe("buildCommandStatus", () => {
     );
   });
 
-  it("guards non-finite numbers and computes percent from tokens when percent is null", () => {
+  it("guards non-finite and negative numbers and computes percent from tokens when percent is null", () => {
     expect(buildCommandStatus(Number.NaN, { tokens: 50, contextWindow: 200, percent: null })).toBe(
       "[command took unknown time; context 25% of window]",
     );
     expect(buildCommandStatus(Number.POSITIVE_INFINITY, { tokens: 50, contextWindow: 200, percent: Number.NaN })).toBe(
       "[command took unknown time; context 25% of window]",
+    );
+    expect(
+      buildCommandStatus(-2, {
+        tokens: Number.POSITIVE_INFINITY,
+        contextWindow: Number.POSITIVE_INFINITY,
+        percent: null,
+      }),
+    ).toBe("[command took unknown time; context window unknown]");
+    expect(buildCommandStatus(1, { tokens: Number.NaN, contextWindow: 200, percent: null })).toBe(
+      "[command took 1.0s; context unknown (right after compaction)]",
     );
   });
 });
@@ -118,9 +128,48 @@ describe("withStatusLineContent", () => {
     expect(updated).toEqual([{ type: "text", text: "[command took 0.1s; context 10% of window]" }, image]);
   });
 
-  it("avoids leading blank lines when the first text block is empty", () => {
+  it("avoids leading blank lines when the first text block is empty and targets the last text block", () => {
     const updated = withStatusLineContent([{ type: "text", text: "" }], "[command took 0.1s; context 10% of window]");
     expect(updated).toEqual([{ type: "text", text: "[command took 0.1s; context 10% of window]" }]);
+
+    const multi = withStatusLineContent(
+      [
+        { type: "text", text: "prefix" },
+        { type: "image", data: "abc", mimeType: "image/png" },
+        { type: "text", text: "tail" },
+      ],
+      "[command took 0.2s; context 10% of window]",
+    );
+    expect(multi).toEqual([
+      { type: "text", text: "prefix" },
+      { type: "image", data: "abc", mimeType: "image/png" },
+      { type: "text", text: "tail\n\n[command took 0.2s; context 10% of window]" },
+    ]);
+
+    const fullOutputError = "disk full";
+    const footerOnly = withStatusLineContent(
+      [{ type: "text", text: `\n\n[Truncated. ${fullOutputError}]` }],
+      "[command took 0.3s; context 10% of window]",
+      {
+        truncation: {
+          content: "",
+          truncated: true,
+          truncatedBy: "bytes",
+          totalLines: 1,
+          totalBytes: 100,
+          outputLines: 0,
+          outputBytes: 0,
+          lastLinePartial: false,
+          firstLineExceedsLimit: false,
+          maxLines: 2000,
+          maxBytes: 51200,
+        },
+        fullOutputError,
+      },
+    );
+    expect((footerOnly[0] as TextContent).text).toBe(
+      `[command took 0.3s; context 10% of window]\n\n[Truncated. ${fullOutputError}]`,
+    );
   });
 });
 
@@ -272,5 +321,18 @@ describe("registerShellStatusLine", () => {
       parentToolCallId: "parent-1",
     } as unknown as ToolResultEvent;
     expect(enabledPi.handlers.tool_result[0](nestedEvent, ctx)).toBeUndefined();
+
+    const psPi = fakePi();
+    registerShellStatusLine(psPi.api, () => true, "powershell");
+    expect(psPi.handlers.tool_result[0](bashEvent, ctx)).toBeUndefined();
+    const psEvent = {
+      ...bashEvent,
+      toolName: "powershell",
+      structuredContent: ["malformed"],
+    } as unknown as ToolResultEvent;
+    const psResult = psPi.handlers.tool_result[0](psEvent, ctx);
+    expect((psResult?.content?.[0] as TextContent | undefined)?.text).toBe(
+      "hi\n\n\n[command took unknown time; context 50% of window]",
+    );
   });
 });

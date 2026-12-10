@@ -31,14 +31,22 @@ function turnCostUsd(
   if (
     typeof reportedTotal === "number" &&
     Number.isFinite(reportedTotal) &&
+    reportedTotal >= 0 &&
     (reportedTotal > 0 || usage.cost?.totalFromProvider === true)
   ) {
     return reportedTotal;
   }
-  return rates ? estimateCostUsd(usage, rates) : 0;
+  if (!rates) {
+    return 0;
+  }
+  const estimated = estimateCostUsd(usage, rates);
+  return Number.isFinite(estimated) && estimated >= 0 ? estimated : 0;
 }
 
 function formatElapsed(ms: number): string {
+  if (!Number.isFinite(ms)) {
+    return "0s";
+  }
   const seconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(seconds / 60);
   const rem = seconds % 60;
@@ -50,15 +58,17 @@ function formatContext(contextUsage: ContextUsage | undefined): string {
     return "window unknown";
   }
   const { tokens, contextWindow } = contextUsage;
-  if (tokens != null && contextWindow > 0) {
+  const hasTokens = typeof tokens === "number" && Number.isFinite(tokens);
+  const hasWindow = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0;
+  if (hasTokens && hasWindow) {
     return `${tokens.toLocaleString("en-US")} / ${contextWindow.toLocaleString("en-US")} tokens (${Math.round(
       (tokens / contextWindow) * 100,
     )}% of window)`;
   }
-  if (tokens != null) {
+  if (hasTokens) {
     return `${tokens.toLocaleString("en-US")} tokens (window size unknown)`;
   }
-  return contextWindow > 0
+  return hasWindow
     ? `unknown (right after compaction); window is ${contextWindow.toLocaleString("en-US")} tokens`
     : "window unknown";
 }
@@ -86,19 +96,23 @@ export function buildMeterText(facts: MeterFacts): string {
   );
 }
 
-export function registerMeter(
-  pi: ExtensionAPI,
-  isEnabled: () => boolean,
-  shouldSkip: () => boolean = () => false,
-): void {
+export function registerMeter(pi: ExtensionAPI, isEnabled: () => boolean): void {
   let startedAt = Date.now();
   let estimatedCostUsd = 0;
   let lastUsage: Usage | null = null;
+  let meterPending = false;
+  let lastRunFailed = false;
 
   pi.on("session_start", () => {
     startedAt = Date.now();
     estimatedCostUsd = 0;
     lastUsage = null;
+    meterPending = false;
+    lastRunFailed = false;
+  });
+
+  pi.on("agent_start", () => {
+    lastRunFailed = false;
   });
 
   pi.on("turn_end", (event, ctx) => {
@@ -107,8 +121,10 @@ export function registerMeter(
       return;
     }
     if (message.stopReason === "error" || message.stopReason === "aborted") {
+      lastRunFailed = true;
       return;
     }
+    lastRunFailed = false;
     const usage = message.usage;
     if (!usage) {
       return;
@@ -118,6 +134,7 @@ export function registerMeter(
   });
 
   pi.on("session_compact", (event, ctx) => {
+    meterPending = false;
     const usage = event.compactionEntry.usage;
     if (!usage) {
       return;
@@ -125,12 +142,35 @@ export function registerMeter(
     estimatedCostUsd += turnCostUsd(usage, ctx.model?.cost);
   });
 
-  pi.on("agent_settled", (event, ctx) => {
-    if (!isEnabled() || event.aborted || shouldSkip()) {
+  pi.on("session_tree", (event, ctx) => {
+    meterPending = false;
+    lastUsage = null;
+    lastRunFailed = false;
+    const usage = event.summaryEntry?.usage;
+    if (!usage) {
       return;
     }
-    pi.sendMessage(
-      {
+    estimatedCostUsd += turnCostUsd(usage, ctx.model?.cost);
+  });
+
+  pi.on("agent_settled", (event) => {
+    if (!isEnabled() || event.aborted || lastRunFailed) {
+      meterPending = false;
+      return;
+    }
+    meterPending = true;
+  });
+
+  pi.on("before_agent_start", (_event, ctx) => {
+    if (!meterPending) {
+      return undefined;
+    }
+    meterPending = false;
+    if (!isEnabled()) {
+      return undefined;
+    }
+    return {
+      message: {
         customType: METER_CUSTOM_TYPE,
         content: buildMeterText({
           contextUsage: ctx.getContextUsage(),
@@ -140,7 +180,6 @@ export function registerMeter(
         }),
         display: true,
       },
-      { deliverAs: "nextTurn" },
-    );
+    };
   });
 }

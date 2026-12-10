@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-export interface CompactController {
+interface CompactController {
   isCompactRequested(): boolean;
 }
 
@@ -70,8 +70,12 @@ export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean):
           return;
         }
         finished = true;
-        callback();
-        resolve();
+        try {
+          callback();
+        } catch {
+        } finally {
+          resolve();
+        }
       };
       try {
         ctx.compact({

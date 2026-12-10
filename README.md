@@ -41,7 +41,7 @@ Disabled on every platform:
 | `edit`                     | Shell commands (`sed`, heredocs, patch tools)                 |
 | `write`                    | Shell redirection                                             |
 | `grep`                     | `rg` / `grep` in the shell                                    |
-| `find`                     | `find` / `fdfind` in the shell                                |
+| `find`                     | `fd` / `fdfind` / `find` in the shell                         |
 | `ls`                       | `ls` in the shell                                             |
 | The other platform's shell | The platform's own shell stays; only one shell tool is active |
 
@@ -49,7 +49,7 @@ pi 1.8.0 ships no web-search tool of its own; if you add one through an MCP serv
 
 ## What it does
 
-- **One platform shell tool.** Uses pi's built-in shell (bash on macOS and Linux; PowerShell on Windows) with your configured `shellPath` and `shellCommandPrefix` intact, and disables pi's file tools (`read`, `edit`, `write`, `grep`, `find`, `ls`) plus the other platform's shell when enabled. Everything else stays active, including MCP servers' and other extensions' tools. A `tool_result` hook appends a status line to every shell result: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &` on Unix or `Start-Process` / `Start-Job` on Windows.
+- **One platform shell tool.** Uses pi's built-in shell (bash on macOS and Linux; PowerShell on Windows) with your configured `shellPath` and `shellCommandPrefix` intact, and disables pi's file tools (`read`, `edit`, `write`, `grep`, `find`, `ls`) plus the other platform's shell when enabled. Everything else stays active, including MCP servers' and other extensions' tools. A `tool_result` hook appends a status line to every shell result: `[command took 3.2s; context 42% of window]`. Detached jobs run with `nohup <command> > <log> 2>&1 &` on Unix or `Start-Process` on Windows.
 - **Our own prompt guidance.** Pi's built-in guideline bullets in the system prompt's `<rules>` section are replaced with pi-freehand's tool-reality guidance: shell-first file work, the compact tool and its never-stored instructions, the status line, the meter, and overflow behavior. When a `SYSTEM.md` custom prompt is active, the guidance is injected into a dedicated `<pi-freehand>` section instead. The rest of pi's prompt keeps its shape: preamble, tool list, docs pointer, your AGENTS.md, skills, and MCP tool guidelines.
 - **Auto-detected CLI guidance.** When enabled, the extension scans pi's managed `~/.pi/agent/bin` directory and PATH for preferred CLIs and names the winners in the prompt: `rg` over `grep`, `fd` or `fdfind` over `find`, plus presence bullets for `jq`, `yq`, `sd`, and `tree` when installed.
 - **A per-run meter.** After each settled run, the model receives a `[meter]` message: context tokens out of the window, the last request's token split with the cached share, an estimated cost, and elapsed time.

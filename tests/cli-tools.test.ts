@@ -77,9 +77,37 @@ describe("findInstalledClis", () => {
     const pathDir = stubBin(["rg"]);
     vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
     vi.stubEnv("PATH", ["", pathDir].join(delimiter));
+    if (process.platform === "win32") {
+      vi.stubEnv("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    }
 
     const installed = findInstalledClis(PREFERRED_CLIS);
     expect([...installed].sort()).toEqual(["fd", "rg"]);
+  });
+
+  it("handles Windows PATHEXT, quoted whitespace PATH entries, and excludes built-in tree.com", () => {
+    const dir = createTempDir();
+    writeFileSync(join(dir, "rg.exe"), "");
+    writeFileSync(join(dir, "fd.ps1"), "");
+    writeFileSync(join(dir, "tree.com"), "");
+    mkdirSync(join(dir, "jq.exe"));
+
+    const installed = findInstalledClis(["rg", "fd", "jq", "tree"], ['"   "', `"${dir}"`], {
+      platform: "win32",
+      pathExt: ".COM;.EXE",
+    });
+    expect([...installed].sort()).toEqual(["fd", "rg"]);
+
+    writeFileSync(join(dir, "tree.exe"), "");
+    const withTreeExe = findInstalledClis(["tree"], [dir], { platform: "win32", pathExt: ".COM;.EXE" });
+    expect([...withTreeExe]).toEqual(["tree"]);
+  });
+
+  it("returns empty set when PATH is unset and managed bin is empty", () => {
+    const agentDir = createTempDir();
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    vi.stubEnv("PATH", "");
+    expect(findInstalledClis(PREFERRED_CLIS).size).toBe(0);
   });
 });
 
@@ -106,9 +134,13 @@ describe("buildCliGuidelines", () => {
     expect(buildCliGuidelines(new Set(["fdfind"]), "powershell")).toContain(
       "Use fdfind for file search, else Get-ChildItem",
     );
-    expect(buildCliGuidelines(new Set(["fd", "fdfind"]), "bash").filter((b) => b.includes("find tool"))).toHaveLength(
-      1,
-    );
+    const bashBoth = buildCliGuidelines(new Set(["fd", "fdfind"]), "bash");
+    expect(bashBoth).toContain("Use fd as the find tool, else find");
+    expect(bashBoth.join("\n")).not.toContain("fdfind");
+
+    const psBoth = buildCliGuidelines(new Set(["fd", "fdfind"]), "powershell");
+    expect(psBoth).toContain("Use fd for file search, else Get-ChildItem");
+    expect(psBoth.join("\n")).not.toContain("fdfind");
   });
 
   it("announces the processing and overview tools when present", () => {

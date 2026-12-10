@@ -1,7 +1,7 @@
 import { type AssistantMessage, uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildCliGuidelines, findInstalledClis, PREFERRED_CLIS } from "../src/cli-tools.ts";
-import { type CompactController, registerCompactTool } from "../src/compact-tool.ts";
+import { registerCompactTool } from "../src/compact-tool.ts";
 import { type CompactionDeps, modelAuthoredCompaction } from "../src/compaction.ts";
 import { createEnablementState, menuOptions } from "../src/enablement.ts";
 import { registerMeter } from "../src/meter.ts";
@@ -54,7 +54,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
   const disabledTools = disabledToolsFor(shellTool);
   const enablement = createEnablementState();
 
-  let compactController: CompactController | null = null;
+  let compactToolRegistered = false;
   let cliGuidelines: string[] = [];
   let sessionDate = localIsoDate();
   let removedTools: string[] = [];
@@ -62,10 +62,11 @@ export default function registerFreehand(pi: ExtensionAPI) {
   let policyApplied = false;
 
   const ensureCompactTool = () => {
-    if (compactController !== null) {
+    if (compactToolRegistered) {
       return;
     }
-    compactController = registerCompactTool(pi, enablement.isFreehandEnabled);
+    registerCompactTool(pi, enablement.isFreehandEnabled);
+    compactToolRegistered = true;
   };
 
   const restoreToolPolicy = () => {
@@ -100,6 +101,9 @@ export default function registerFreehand(pi: ExtensionAPI) {
             removedTools.push(name);
           }
         }
+        if (!current.includes(shellTool)) {
+          addedPlatformShell = true;
+        }
       }
       const next = current.filter((name) => !disabledTools.has(name));
       if (!next.includes(shellTool)) {
@@ -127,7 +131,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
 
   enablement.initFromSettings();
   registerShellStatusLine(pi, enablement.isFreehandEnabled, shellTool);
-  registerMeter(pi, enablement.isFreehandEnabled, () => compactController?.isCompactRequested() ?? false);
+  registerMeter(pi, enablement.isFreehandEnabled);
   if (enablement.isFreehandEnabled()) {
     ensureCompactTool();
   }
@@ -194,7 +198,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
       event.systemPromptOptions.sections["pi-freehand"] = guidelines.map((rule) => `- ${rule}`).join("\n");
       return;
     }
-    event.systemPromptOptions.promptGuidelines = guidelines;
+    event.systemPromptOptions.promptGuidelines.push(...guidelines);
     for (const toolName of BUILT_IN_MANAGED_TOOLS) {
       event.systemPromptOptions.toolGuidelines[toolName] = [];
     }
