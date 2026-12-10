@@ -22,7 +22,8 @@
     "lint:biome": "biome check .",
     "lint:types": "tsc --noEmit",
     "lint:dead-code": "knip",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"**/e2e/**\"",
+    "test:e2e": "vitest run tests/e2e",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {

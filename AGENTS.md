@@ -23,10 +23,11 @@ Import names: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, `typeb
 
 Run `just` to list all recipes. The runner comes from the `rust-just` devDependency, so `npx just` works after `npm install` (or install just with `brew install just`).
 
-- `just test [target]` runs the fast test suite (run freely while working).
+- `just test [target]` runs the fast unit test suite (run freely while working).
+- `just test-e2e [target]` runs the real-runtime and CLI E2E suite against pi 1.8.0.
 - `just format` formats all source files.
 - `just lint` checks formatting, lint rules, static types, and dead code.
-- `just check` runs `lint` and `test` together (also the CI gate).
+- `just check` runs `lint`, `test`, and `test-e2e` together (also the CI gate).
 
 **Pre-commit rule:** run `just format` and `just lint` only when preparing to commit, not after intermediate edits.
 

@@ -12,9 +12,13 @@ format:
 lint:
     npm run lint
 
-# Run the fast test suite; forwards an optional filter, e.g. `just test shell`
+# Run the fast unit test suite; forwards an optional filter, e.g. `just test shell`
 test *args:
     npm test -- {{args}}
 
-# Run lint and test together (the CI gate)
-check: lint test
+# Run the real-runtime and CLI E2E test suite
+test-e2e *args:
+    npm run test:e2e -- {{args}}
+
+# Run lint, unit tests, and E2E tests together (the CI gate)
+check: lint test test-e2e
