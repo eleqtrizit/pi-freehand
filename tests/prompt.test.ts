@@ -37,6 +37,9 @@ describe("buildPromptGuidelines", () => {
     expect(guidelines).toContain("never stored");
     expect(guidelines).toContain("After each run you receive a [meter] line");
     expect(guidelines).toContain("[command took");
+    expect(guidelines).toContain("[file changes]");
+    expect(guidelines).toContain(".tools/");
+    expect(guidelines).toContain("AGENTS.md");
   });
 
   it("mentions that MCP and other-extension tools are active", () => {
@@ -58,7 +61,8 @@ describe("buildFileEditingSection", () => {
     expect(section).toContain("nl -ba <file> | sed -n '<start>,<end>p'");
     expect(section).toContain("python3 - <<'PYEOF'");
     expect(section).toContain("assert count == 1");
-    expect(section).toContain("difflib.unified_diff");
+    expect(section).toContain("[file changes]");
+    expect(section).not.toContain("difflib");
     expect(section).toContain("tmp.replace(p)");
     expect(section).toContain("/tmp");
     expect(section).not.toContain("read-image");

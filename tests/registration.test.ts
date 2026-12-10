@@ -263,7 +263,8 @@ describe("registerFreehand enablement and policy", () => {
     expect(options.promptGuidelines.join("\n")).toContain("ripgrep (rg)");
     expect(options.promptGuidelines.join("\n")).toContain("[meter]");
     expect(options.sections["file-editing"]).toContain("## File Reading and Editing");
-    expect(options.sections["file-editing"]).toContain("difflib.unified_diff");
+    expect(options.sections["file-editing"]).toContain("[file changes]");
+    expect(options.sections["file-editing"]).not.toContain("difflib.unified_diff");
     expect(options.sections["file-editing"]).not.toContain("read-image");
 
     const optionsWithReadImage = {

@@ -90,7 +90,8 @@ describe("pi-freehand real AgentSessionRuntime E2E", () => {
     expect(enabledTurn1System).toContain("one shell tool");
     expect(enabledTurn1System).toContain("<file-editing>");
     expect(enabledTurn1System).toContain("## File Reading and Editing");
-    expect(enabledTurn1System).toContain("difflib.unified_diff");
+    expect(enabledTurn1System).toContain("[file changes]");
+    expect(enabledTurn1System).not.toContain("difflib.unified_diff");
     expect(enabledTurn1System).not.toContain("read-image");
     expect(enabledTurn1System).toContain("[meter]");
     expect(enabledTurn1System).not.toContain("PI_*");
