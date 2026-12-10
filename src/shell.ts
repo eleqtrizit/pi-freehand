@@ -7,6 +7,7 @@ import {
   isPowerShellToolResult,
   type PowerShellToolDetails,
 } from "@earendil-works/pi-coding-agent";
+import { createFileChangeTracker } from "./file-changes.ts";
 
 export function platformShellTool(platform: NodeJS.Platform = process.platform): "bash" | "powershell" {
   return platform === "win32" ? "powershell" : "bash";
@@ -89,6 +90,22 @@ export function registerShellStatusLine(
   isEnabled: () => boolean,
   shellName: "bash" | "powershell" = platformShellTool(),
 ): void {
+  const tracker = createFileChangeTracker();
+
+  pi.on("session_start", () => {
+    tracker.reset();
+  });
+
+  pi.on("tool_call", (event, ctx) => {
+    if (!isEnabled() || event.parentToolCallId !== undefined || event.toolName !== shellName) {
+      return undefined;
+    }
+    if (typeof ctx.cwd === "string" && ctx.cwd.length > 0) {
+      tracker.captureBefore(event.toolCallId, ctx.cwd);
+    }
+    return undefined;
+  });
+
   pi.on("tool_result", (event, ctx) => {
     if (!isEnabled() || event.parentToolCallId !== undefined) {
       return undefined;
@@ -101,7 +118,10 @@ export function registerShellStatusLine(
     }
     const wallTimeSeconds = extractWallTimeSeconds(event.structuredContent);
     const status = buildCommandStatus(wallTimeSeconds, ctx.getContextUsage());
-    const content = withStatusLineContent(event.content, status, event.details);
+    const fileChanges =
+      typeof ctx.cwd === "string" && ctx.cwd.length > 0 ? tracker.diffAfter(event.toolCallId, ctx.cwd) : undefined;
+    const suffix = fileChanges ? `${fileChanges}\n\n${status}` : status;
+    const content = withStatusLineContent(event.content, suffix, event.details);
     return {
       content,
       ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
   type BashToolDetails,
@@ -6,21 +9,19 @@ import {
   createPowerShellToolDefinition,
   type ExtensionAPI,
   type ExtensionToolContext,
+  type ToolCallEvent,
   type ToolResultEvent,
   type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { buildCommandStatus, platformShellTool, registerShellStatusLine, withStatusLineContent } from "../src/shell.ts";
 
-type ToolResultHandler = (
-  event: ToolResultEvent,
-  ctx: { getContextUsage: () => ContextUsage | undefined },
-) => ToolResultEventResult | undefined;
+type AnyHandler = (event: unknown, ctx: unknown) => ToolResultEventResult | undefined;
 
 function fakePi() {
-  const handlers: Record<string, ToolResultHandler[]> = {};
+  const handlers: Record<string, AnyHandler[]> = {};
   const api = {
-    on: (event: string, handler: ToolResultHandler) => {
+    on: (event: string, handler: AnyHandler) => {
       handlers[event] ??= [];
       handlers[event].push(handler);
     },
@@ -28,8 +29,9 @@ function fakePi() {
   return { api, handlers };
 }
 
-function makeToolCtx(contextUsage: ContextUsage | undefined): ExtensionToolContext {
+function makeToolCtx(contextUsage: ContextUsage | undefined, cwd?: string): ExtensionToolContext {
   return {
+    cwd,
     getContextUsage: () => contextUsage,
     model: { provider: "test", id: "test-model" },
     thinkingLevel: "low",
@@ -334,5 +336,48 @@ describe("registerShellStatusLine", () => {
     expect((psResult?.content?.[0] as TextContent | undefined)?.text).toBe(
       "hi\n\n\n[command took unknown time; context 50% of window]",
     );
+  });
+
+  it("appends unified diffs for modified existing files and ignores new files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-freehand-shell-diff-"));
+    try {
+      writeFileSync(join(dir, "tracked.ts"), "const a = 1;\n");
+      const pi = fakePi();
+      registerShellStatusLine(pi.api, () => true, "bash");
+      const ctx = makeToolCtx({ tokens: 50, contextWindow: 100, percent: 50 }, dir);
+
+      const callEvent = {
+        type: "tool_call",
+        toolName: "bash",
+        toolCallId: "call-diff-1",
+        input: { command: "edit files" },
+      } as unknown as ToolCallEvent;
+      pi.handlers.tool_call[0](callEvent, ctx);
+
+      writeFileSync(join(dir, "tracked.ts"), "const a = 2;\n");
+      writeFileSync(join(dir, "untracked.ts"), "const b = 3;\n");
+
+      const resultEvent = {
+        type: "tool_result",
+        toolName: "bash",
+        toolCallId: "call-diff-1",
+        input: { command: "edit files" },
+        content: [{ type: "text", text: "ok" }],
+        details: undefined,
+        structuredContent: { wall_time_seconds: 0.2 },
+        isError: false,
+      } as unknown as ToolResultEvent;
+
+      const hookResult = pi.handlers.tool_result[0](resultEvent, ctx);
+      const text = (hookResult?.content?.[0] as TextContent | undefined)?.text ?? "";
+      expect(text).toContain("[file changes]");
+      expect(text).toContain("--- a/tracked.ts");
+      expect(text).toContain("-const a = 1;");
+      expect(text).toContain("+const a = 2;");
+      expect(text).not.toContain("untracked.ts");
+      expect(text).toMatch(/\[command took 0\.2s; context 50% of window\]$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
