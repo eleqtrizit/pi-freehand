@@ -64,6 +64,7 @@ describe("pi-freehand real AgentSessionRuntime E2E", () => {
     expect(declaredToolNames(disabledReq)).toContain("web_search");
     expect(declaredToolNames(disabledReq)).not.toContain("compact");
     expect(systemMessagesText(disabledReq)).not.toContain("one shell tool");
+    expect(systemMessagesText(disabledReq)).not.toContain("<file-editing>");
 
     await harness.selectFreehandMenu(enableSession);
     expect(harness.session.getActiveToolNames()).toEqual([shell, "web_search", "compact"]);
@@ -87,6 +88,10 @@ describe("pi-freehand real AgentSessionRuntime E2E", () => {
     expect(declaredToolNames(enabledTurn1)).toEqual([shell, "web_search", "compact"]);
     const enabledTurn1System = systemMessagesText(enabledTurn1);
     expect(enabledTurn1System).toContain("one shell tool");
+    expect(enabledTurn1System).toContain("<file-editing>");
+    expect(enabledTurn1System).toContain("## File Reading and Editing");
+    expect(enabledTurn1System).toContain("difflib.unified_diff");
+    expect(enabledTurn1System).not.toContain("read-image");
     expect(enabledTurn1System).toContain("[meter]");
     expect(enabledTurn1System).not.toContain("PI_*");
 
@@ -437,5 +442,26 @@ describe("pi-freehand real AgentSessionRuntime E2E", () => {
     expect(globalOnFolderOff.session.getActiveToolNames()).toContain("read");
     expect(harness.extensionErrors).toEqual([]);
     expect(globalOnFolderOff.extensionErrors).toEqual([]);
+  });
+
+  it("includes the read-image warning in <file-editing> only when a read-image tool is active", async () => {
+    const readImageTool: ToolDefinition = {
+      name: "read-image",
+      label: "Read image",
+      description: "Inspect an image file",
+      promptSnippet: "Inspect an image file",
+      parameters: Type.Object({ path: Type.String() }),
+      async execute() {
+        return { content: [{ type: "text", text: "image" }], details: {} };
+      },
+    };
+    const harness = await bootHarness({ freehandEnabled: true, customTools: [readImageTool] });
+
+    harness.llm.enqueue({ type: "message", text: "checked read-image prompt" });
+    await harness.session.prompt("inspect prompt");
+    const systemText = systemMessagesText(harness.llm.requests[0]);
+    expect(systemText).toContain("<file-editing>");
+    expect(systemText).toContain("Never call `read-image` on source code or text files; it is for images only.");
+    expect(harness.extensionErrors).toEqual([]);
   });
 });

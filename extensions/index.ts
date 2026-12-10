@@ -5,7 +5,7 @@ import { registerCompactTool } from "../src/compact-tool.ts";
 import { type CompactionDeps, modelAuthoredCompaction } from "../src/compaction.ts";
 import { createEnablementState, menuOptions } from "../src/enablement.ts";
 import { registerMeter } from "../src/meter.ts";
-import { buildPromptGuidelines } from "../src/prompt.ts";
+import { buildFileEditingSection, buildPromptGuidelines } from "../src/prompt.ts";
 import { platformShellTool, registerShellStatusLine } from "../src/shell.ts";
 
 const COMPACT_TOOL_NAME = "compact";
@@ -209,14 +209,14 @@ export default function registerFreehand(pi: ExtensionAPI) {
     if (!enablement.isFreehandEnabled()) {
       return;
     }
-    const guidelines = buildPromptGuidelines(
-      {
-        date: sessionDate,
-        platform: process.platform,
-        shellName: shellTool === "powershell" ? "PowerShell" : "bash",
-      },
-      cliGuidelines,
-    );
+    const facts = {
+      date: sessionDate,
+      platform: process.platform,
+      shellName: shellTool === "powershell" ? "PowerShell" : "bash",
+    };
+    const guidelines = buildPromptGuidelines(facts, cliGuidelines);
+    const hasReadImageTool = event.systemPromptOptions.selectedTools.includes("read-image");
+    event.systemPromptOptions.sections["file-editing"] = buildFileEditingSection(facts, { hasReadImageTool });
     if (event.systemPromptOptions.customPrompt) {
       event.systemPromptOptions.sections["pi-freehand"] = guidelines.map((rule) => `- ${rule}`).join("\n");
       return;

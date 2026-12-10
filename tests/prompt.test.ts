@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPromptGuidelines } from "../src/prompt.ts";
+import { buildFileEditingSection, buildPromptGuidelines } from "../src/prompt.ts";
 
 const FACTS = {
   date: "2026-12-09",
@@ -14,18 +14,18 @@ describe("buildPromptGuidelines", () => {
     expect(guidelines.some((rule) => rule.includes("darwin"))).toBe(true);
   });
 
-  it("names the platform shell and points file work at POSIX shell examples on Unix", () => {
+  it("names the platform shell and points file work at the file-editing section on Unix", () => {
     const guidelines = buildPromptGuidelines(FACTS).join("\n");
     expect(guidelines).toContain("bash is your one shell tool");
     expect(guidelines).toContain("shell commands for all file work");
-    expect(guidelines).toContain("cat, sed, ls, grep");
+    expect(guidelines).toContain("file-editing section");
     expect(guidelines).toContain("nohup");
   });
 
-  it("uses PowerShell commands and Start-Process detach guidance on Windows", () => {
+  it("uses PowerShell and Start-Process detach guidance on Windows", () => {
     const guidelines = buildPromptGuidelines({ ...FACTS, platform: "win32", shellName: "PowerShell" }).join("\n");
     expect(guidelines).toContain("PowerShell is your one shell tool");
-    expect(guidelines).toContain("Get-Content, Set-Content, Get-ChildItem, Select-String");
+    expect(guidelines).toContain("file-editing section");
     expect(guidelines).toContain("Start-Process");
     expect(guidelines).not.toContain("Start-Job");
     expect(guidelines).not.toContain("nohup");
@@ -48,5 +48,45 @@ describe("buildPromptGuidelines", () => {
     const guidelines = buildPromptGuidelines(FACTS, ["Use ripgrep (rg) as the grep tool, else grep"]);
     expect(guidelines[1]).toContain("one shell tool");
     expect(guidelines[2]).toBe("Use ripgrep (rg) as the grep tool, else grep");
+  });
+});
+
+describe("buildFileEditingSection", () => {
+  it("builds the bash-only file reading and editing section without read-image rule by default", () => {
+    const section = buildFileEditingSection(FACTS);
+    expect(section).toContain("## File Reading and Editing (bash-only mode)");
+    expect(section).toContain("nl -ba <file> | sed -n '<start>,<end>p'");
+    expect(section).toContain("python3 - <<'PYEOF'");
+    expect(section).toContain("assert count == 1");
+    expect(section).toContain("difflib.unified_diff");
+    expect(section).toContain("tmp.replace(p)");
+    expect(section).toContain("/tmp");
+    expect(section).not.toContain("read-image");
+  });
+
+  it("includes the read-image warning only when hasReadImageTool is true", () => {
+    const unixSection = buildFileEditingSection(FACTS, { hasReadImageTool: true });
+    expect(unixSection).toContain("Never call `read-image` on source code or text files; it is for images only.");
+
+    const winSection = buildFileEditingSection(
+      { ...FACTS, platform: "win32", shellName: "PowerShell" },
+      { hasReadImageTool: true },
+    );
+    expect(winSection).toContain("Never call `read-image` on source code or text files; it is for images only.");
+  });
+
+  it("builds a PowerShell-only equivalent on Windows without POSIX commands", () => {
+    const section = buildFileEditingSection({ ...FACTS, platform: "win32", shellName: "PowerShell" });
+    expect(section).toContain("## File Reading and Editing (PowerShell-only mode)");
+    expect(section).toContain("Get-Content");
+    expect(section).toContain("Set-Content");
+    expect(section).toContain("'@ | python -");
+    expect(section).toContain("assert count == 1");
+    expect(section).toContain("tmp.replace(p)");
+    expect(section).toContain("$env:TEMP");
+    expect(section).not.toContain("nl -ba");
+    expect(section).not.toContain("<<'PYEOF'");
+    expect(section).not.toContain("/tmp");
+    expect(section).not.toContain("read-image");
   });
 });

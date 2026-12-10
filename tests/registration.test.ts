@@ -221,6 +221,7 @@ describe("registerFreehand enablement and policy", () => {
     await pi.emit("before_agent_start", { systemPromptOptions: options });
     expect(options.promptGuidelines).toEqual(["Use the read tool to inspect files"]);
     expect(options.toolGuidelines).toEqual({ bash: ["pi guideline"], web_search: ["mcp guideline"] });
+    expect(options.sections).toEqual({});
   });
 
   it("appends prompt guidelines, preserves earlier extensions' promptGuidelines, suppresses all built-in toolGuidelines across turns, includes detected CLIs, and preserves MCP toolGuidelines", async () => {
@@ -261,6 +262,20 @@ describe("registerFreehand enablement and policy", () => {
     expect(options.promptGuidelines.join("\n")).toContain("one shell tool");
     expect(options.promptGuidelines.join("\n")).toContain("ripgrep (rg)");
     expect(options.promptGuidelines.join("\n")).toContain("[meter]");
+    expect(options.sections["file-editing"]).toContain("## File Reading and Editing");
+    expect(options.sections["file-editing"]).toContain("difflib.unified_diff");
+    expect(options.sections["file-editing"]).not.toContain("read-image");
+
+    const optionsWithReadImage = {
+      promptGuidelines: [],
+      toolGuidelines: { ...baseToolGuidelines },
+      sections: {} as Record<string, string>,
+      selectedTools: [platformShellTool(), "compact", "read-image"],
+    };
+    await pi.emit("before_agent_start", { systemPromptOptions: optionsWithReadImage });
+    expect(optionsWithReadImage.sections["file-editing"]).toContain(
+      "Never call `read-image` on source code or text files; it is for images only.",
+    );
 
     const nextTurnToolGuidelines = { ...baseToolGuidelines, ...options.toolGuidelines };
     for (const managed of ["bash", "powershell", "read", "edit", "write", "grep", "find", "ls"]) {
@@ -285,6 +300,7 @@ describe("registerFreehand enablement and policy", () => {
     await pi.emit("before_agent_start", { systemPromptOptions: options });
     expect(options.sections["pi-freehand"]).toContain("one shell tool");
     expect(options.sections["pi-freehand"]).toContain("[meter]");
+    expect(options.sections["file-editing"]).toContain("## File Reading and Editing");
     expect(options.promptGuidelines).toEqual(["existing"]);
     expect(options.toolGuidelines).toEqual({ bash: ["pi bash rule"] });
   });
