@@ -120,7 +120,7 @@ function settledCtx(usage: ContextUsage | undefined) {
 }
 
 describe("registerMeter", () => {
-  it("accumulates non-zero cost across assistant turns and ignores non-assistant or failed turns", async () => {
+  it("accumulates non-zero cost across assistant turns and ignores non-assistant, error, or aborted turns", async () => {
     const pi = fakePi();
     registerMeter(pi.api, () => true);
     const turnCtx = { model: { cost: RATES } };
@@ -138,7 +138,12 @@ describe("registerMeter", () => {
     await pi.emit("turn_end", { message: { role: "toolResult" } }, turnCtx);
     await pi.emit(
       "turn_end",
-      assistantTurn(makeUsage({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), "error"),
+      assistantTurn(makeUsage({ input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 }), "error"),
+      turnCtx,
+    );
+    await pi.emit(
+      "turn_end",
+      assistantTurn(makeUsage({ input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 }), "aborted"),
       turnCtx,
     );
     await pi.emit(
@@ -156,13 +161,49 @@ describe("registerMeter", () => {
     expect(options).toEqual({ deliverAs: "nextTurn" });
   });
 
-  it("prefers provider/pi-ai calculated usage.cost.total over flat model rates", async () => {
+  it("accumulates compaction LLM costs from session_compact without overwriting lastUsage", async () => {
+    const pi = fakePi();
+    registerMeter(pi.api, () => true);
+    const turnCtx = { model: { cost: RATES } };
+
+    await pi.emit(
+      "turn_end",
+      assistantTurn(makeUsage({ input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 }, 1.25)),
+      turnCtx,
+    );
+    await pi.emit(
+      "session_compact",
+      {
+        type: "session_compact",
+        compactionEntry: {
+          usage: makeUsage({ input: 500_000, output: 50_000, cacheRead: 0, cacheWrite: 0 }, 2.5),
+        },
+      },
+      turnCtx,
+    );
+    await pi.emit(
+      "agent_settled",
+      { type: "agent_settled", aborted: false },
+      settledCtx({ tokens: 20_000, contextWindow: 200_000, percent: 10 }),
+    );
+
+    const [message] = pi.sendMessage.mock.calls[0];
+    expect(message.content).toContain("$3.75");
+    expect(message.content).toContain("100,000 input (0 served from cache), 10,000 output");
+  });
+
+  it("prefers provider/pi-ai calculated usage.cost.total and honors provider-billed $0.00", async () => {
     const pi = fakePi();
     registerMeter(pi.api, () => true);
     await pi.emit(
       "turn_end",
       assistantTurn(makeUsage({ input: 500_000, output: 10_000, cacheRead: 0, cacheWrite: 0 }, 3.45)),
       { model: undefined },
+    );
+    await pi.emit(
+      "turn_end",
+      assistantTurn(makeUsage({ input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 }, 0, true)),
+      { model: { cost: RATES } },
     );
     await pi.emit(
       "agent_settled",

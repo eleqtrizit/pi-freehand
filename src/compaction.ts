@@ -17,9 +17,15 @@ export interface CompactionDeps {
   summarize: (summarizerText: string, signal: AbortSignal) => Promise<AssistantMessage>;
 }
 
-export function buildPromptAuthorMessage(conversationText: string, previousSummary: string | undefined): string {
+export function buildPromptAuthorMessage(
+  conversationText: string,
+  previousSummary: string | undefined,
+  customInstructions?: string,
+): string {
   const previous = previousSummary ? `\n\n<previous-summary>\n${previousSummary}\n</previous-summary>` : "";
-  return `${PROMPT_AUTHOR_ASK}\n\n<conversation>\n${conversationText}\n</conversation>${previous}\n\nWrite the summarizer instructions now.`;
+  const focus = customInstructions?.trim();
+  const userFocus = focus ? `\n\n<user-focus>\n${focus}\n</user-focus>` : "";
+  return `${PROMPT_AUTHOR_ASK}\n\n<conversation>\n${conversationText}\n</conversation>${previous}${userFocus}\n\nWrite the summarizer instructions now.`;
 }
 
 export function buildSummarizerMessage(
@@ -36,9 +42,11 @@ export function conversationToSummarize(event: SessionBeforeCompactEvent): strin
   return serializeConversation(convertToLlm([...messagesToSummarize, ...turnPrefixMessages]));
 }
 
-function extractCompactionText(message: AssistantMessage, stage: string, signal: AbortSignal): string | undefined {
+type ExtractedText = { aborted: true } | { aborted: false; text: string };
+
+function extractCompactionText(message: AssistantMessage, stage: string, signal: AbortSignal): ExtractedText {
   if (signal.aborted || message.stopReason === "aborted") {
-    return undefined;
+    return { aborted: true };
   }
   if (message.stopReason === "error") {
     throw new Error(`${stage} failed: ${message.errorMessage || "Unknown error"}`);
@@ -54,7 +62,10 @@ function extractCompactionText(message: AssistantMessage, stage: string, signal:
     .map((block) => block.text)
     .join("\n")
     .trim();
-  return text || undefined;
+  if (!text) {
+    throw new Error(`${stage} failed: model returned empty text`);
+  }
+  return { aborted: false, text };
 }
 
 function combineUsage(first: Usage, second: Usage): Usage {
@@ -87,26 +98,29 @@ function combineUsage(first: Usage, second: Usage): Usage {
 export async function modelAuthoredCompaction(
   event: SessionBeforeCompactEvent,
   deps: CompactionDeps,
-): Promise<SessionBeforeCompactResult | undefined> {
-  const { preparation, signal } = event;
+): Promise<SessionBeforeCompactResult> {
+  const { preparation, signal, customInstructions } = event;
+  if (signal.aborted) {
+    return { cancel: true };
+  }
   const conversationText = conversationToSummarize(event);
 
   const authorResponse = await deps.authorPrompt(
-    buildPromptAuthorMessage(conversationText, preparation.previousSummary),
+    buildPromptAuthorMessage(conversationText, preparation.previousSummary, customInstructions),
     signal,
   );
-  const compactionPrompt = extractCompactionText(authorResponse, "Compaction prompt authoring", signal);
-  if (!compactionPrompt) {
-    return undefined;
+  const promptResult = extractCompactionText(authorResponse, "Compaction prompt authoring", signal);
+  if (promptResult.aborted) {
+    return { cancel: true };
   }
 
   const summaryResponse = await deps.summarize(
-    buildSummarizerMessage(compactionPrompt, conversationText, preparation.previousSummary),
+    buildSummarizerMessage(promptResult.text, conversationText, preparation.previousSummary),
     signal,
   );
-  const summary = extractCompactionText(summaryResponse, "Compaction summarization", signal);
-  if (!summary) {
-    return undefined;
+  const summaryResult = extractCompactionText(summaryResponse, "Compaction summarization", signal);
+  if (summaryResult.aborted) {
+    return { cancel: true };
   }
 
   const modifiedSet = new Set([...preparation.fileOps.written, ...preparation.fileOps.edited]);
@@ -115,7 +129,7 @@ export async function modelAuthoredCompaction(
 
   return {
     compaction: {
-      summary,
+      summary: summaryResult.text,
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
       usage: combineUsage(authorResponse.usage, summaryResponse.usage),

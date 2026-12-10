@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const ENABLE_LABEL = "Enable permanently (global settings.json)";
@@ -8,8 +19,12 @@ const ENABLE_SESSION_LABEL = "Enable for this session only";
 const DISABLE_LABEL = "Disable permanently (global settings.json)";
 const DISABLE_SESSION_LABEL = "Disable for this session only";
 
-let settingsEnabled = false;
-let sessionOverride: boolean | null = null;
+export interface EnablementState {
+  initFromSettings(path?: string): void;
+  isFreehandEnabled(): boolean;
+  applyMenuChoice(choice: string, settingsPath?: string): { message: string } | undefined;
+  resetSessionState(settingsPath?: string): void;
+}
 
 function globalSettingsPath(): string {
   return join(getAgentDir(), "settings.json");
@@ -23,12 +38,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isErrnoCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
 function readSettingsRoot(path: string): Record<string, unknown> {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (isErrnoCode(error, "ENOENT")) {
       return {};
     }
     throw error;
@@ -40,13 +59,39 @@ function readSettingsRoot(path: string): Record<string, unknown> {
   return parsed;
 }
 
+function resolveTargetPath(path: string): { targetPath: string; existingMode?: number } {
+  try {
+    const targetPath = realpathSync(path);
+    const mode = statSync(targetPath).mode & 0o777;
+    return { targetPath, existingMode: mode };
+  } catch (error) {
+    if (!isErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+  }
+  try {
+    if (lstatSync(path).isSymbolicLink()) {
+      return { targetPath: resolve(dirname(path), readlinkSync(path)) };
+    }
+  } catch (error) {
+    if (!isErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+  }
+  return { targetPath: path };
+}
+
 function writeFileAtomically(path: string, content: string): void {
-  const dir = dirname(path);
+  const { targetPath, existingMode } = resolveTargetPath(path);
+  const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true });
   const tempPath = join(dir, `.settings.${process.pid}.${randomUUID()}.tmp`);
   try {
     writeFileSync(tempPath, content, "utf8");
-    renameSync(tempPath, path);
+    if (existingMode !== undefined && process.platform !== "win32") {
+      chmodSync(tempPath, existingMode);
+    }
+    renameSync(tempPath, targetPath);
   } catch (error) {
     try {
       unlinkSync(tempPath);
@@ -69,51 +114,54 @@ export function writeEnabledToSettings(enabled: boolean, path: string = globalSe
   const existing = isPlainObject(parsed.freehand) ? parsed.freehand : {};
   parsed.freehand = { ...existing, enabled };
   writeFileAtomically(path, `${JSON.stringify(parsed, null, 2)}\n`);
-  if (path === globalSettingsPath()) {
-    settingsEnabled = enabled;
-  }
-}
-
-export function initFromSettings(path: string = globalSettingsPath()): void {
-  settingsEnabled = readEnabledFromSettings(path);
-}
-
-export function isFreehandEnabled(): boolean {
-  return sessionOverride ?? settingsEnabled;
-}
-
-export function applyMenuChoice(
-  choice: string,
-  settingsPath: string = globalSettingsPath(),
-): { message: string; changed: boolean } | undefined {
-  switch (choice) {
-    case ENABLE_LABEL:
-      writeEnabledToSettings(true, settingsPath);
-      sessionOverride = true;
-      return {
-        message: "pi-freehand enabled permanently (written to global settings.json).",
-        changed: true,
-      };
-    case ENABLE_SESSION_LABEL:
-      sessionOverride = true;
-      return { message: "pi-freehand enabled for this session only.", changed: true };
-    case DISABLE_LABEL:
-      writeEnabledToSettings(false, settingsPath);
-      sessionOverride = false;
-      return { message: "pi-freehand disabled permanently (written to global settings.json).", changed: true };
-    case DISABLE_SESSION_LABEL:
-      sessionOverride = false;
-      return { message: "pi-freehand disabled for this session only.", changed: true };
-    default:
-      return undefined;
-  }
 }
 
 export function menuOptions(): string[] {
   return [ENABLE_LABEL, ENABLE_SESSION_LABEL, DISABLE_LABEL, DISABLE_SESSION_LABEL];
 }
 
-export function resetSessionState(settingsPath: string = globalSettingsPath()): void {
-  settingsEnabled = readEnabledFromSettings(settingsPath);
-  sessionOverride = null;
+export function createEnablementState(): EnablementState {
+  let settingsEnabled = false;
+  let sessionOverride: boolean | null = null;
+
+  return {
+    initFromSettings(path: string = globalSettingsPath()): void {
+      settingsEnabled = readEnabledFromSettings(path);
+      sessionOverride = null;
+    },
+
+    isFreehandEnabled(): boolean {
+      return sessionOverride ?? settingsEnabled;
+    },
+
+    applyMenuChoice(choice: string, settingsPath: string = globalSettingsPath()): { message: string } | undefined {
+      switch (choice) {
+        case ENABLE_LABEL:
+          writeEnabledToSettings(true, settingsPath);
+          settingsEnabled = true;
+          sessionOverride = true;
+          return {
+            message: "pi-freehand enabled permanently (written to global settings.json).",
+          };
+        case ENABLE_SESSION_LABEL:
+          sessionOverride = true;
+          return { message: "pi-freehand enabled for this session only." };
+        case DISABLE_LABEL:
+          writeEnabledToSettings(false, settingsPath);
+          settingsEnabled = false;
+          sessionOverride = false;
+          return { message: "pi-freehand disabled permanently (written to global settings.json)." };
+        case DISABLE_SESSION_LABEL:
+          sessionOverride = false;
+          return { message: "pi-freehand disabled for this session only." };
+        default:
+          return undefined;
+      }
+    },
+
+    resetSessionState(settingsPath: string = globalSettingsPath()): void {
+      settingsEnabled = readEnabledFromSettings(settingsPath);
+      sessionOverride = null;
+    },
+  };
 }

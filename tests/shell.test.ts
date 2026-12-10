@@ -61,8 +61,20 @@ describe("buildCommandStatus", () => {
     );
   });
 
-  it("distinguishes missing context usage from post-compaction state", () => {
+  it("distinguishes missing or zero-window context usage from post-compaction state", () => {
     expect(buildCommandStatus(1.5, undefined)).toBe("[command took 1.5s; context window unknown]");
+    expect(buildCommandStatus(1.5, { tokens: 1_000, contextWindow: 0, percent: null })).toBe(
+      "[command took 1.5s; context window unknown]",
+    );
+  });
+
+  it("guards non-finite numbers and computes percent from tokens when percent is null", () => {
+    expect(buildCommandStatus(Number.NaN, { tokens: 50, contextWindow: 200, percent: null })).toBe(
+      "[command took unknown time; context 25% of window]",
+    );
+    expect(buildCommandStatus(Number.POSITIVE_INFINITY, { tokens: 50, contextWindow: 200, percent: Number.NaN })).toBe(
+      "[command took unknown time; context 25% of window]",
+    );
   });
 });
 
@@ -179,7 +191,61 @@ describe("registerShellStatusLine", () => {
     expect(text).toMatch(/\[command took \d+\.\d+s; context 10% of window\]$/);
   });
 
-  it("returns undefined when disabled or for non-shell tools", () => {
+  it("handles missing structuredContent and preserves truncation footers end-to-end", () => {
+    const pi = fakePi();
+    registerShellStatusLine(pi.api, () => true, "bash");
+    const ctx = makeToolCtx({ tokens: 50, contextWindow: 100, percent: 50 });
+
+    const timeoutEvent = {
+      type: "tool_result",
+      toolName: "bash",
+      toolCallId: "call-timeout",
+      input: { command: "sleep 60" },
+      content: [{ type: "text", text: "Command timed out" }],
+      details: undefined,
+      structuredContent: undefined,
+      isError: true,
+    } as unknown as ToolResultEvent;
+    const timeoutResult = pi.handlers.tool_result[0](timeoutEvent, ctx);
+    expect((timeoutResult?.content?.[0] as TextContent | undefined)?.text).toBe(
+      "Command timed out\n\n[command took unknown time; context 50% of window]",
+    );
+    expect("structuredContent" in (timeoutResult ?? {})).toBe(false);
+
+    const fullOutputPath = "/tmp/pi-bash-truncated.log";
+    const truncatedEvent = {
+      type: "tool_result",
+      toolName: "bash",
+      toolCallId: "call-trunc",
+      input: { command: "cat big" },
+      content: [{ type: "text", text: `tail\n\n[Showing last lines. Full output: ${fullOutputPath}]` }],
+      details: {
+        truncation: {
+          content: "tail",
+          truncated: true,
+          truncatedBy: "lines",
+          totalLines: 5000,
+          totalBytes: 100000,
+          outputLines: 1,
+          outputBytes: 4,
+          lastLinePartial: false,
+          firstLineExceedsLimit: false,
+          maxLines: 2000,
+          maxBytes: 51200,
+        },
+        fullOutputPath,
+      },
+      structuredContent: { wall_time_seconds: 0.4 },
+      isError: false,
+    } as unknown as ToolResultEvent;
+    const truncResult = pi.handlers.tool_result[0](truncatedEvent, ctx);
+    expect((truncResult?.content?.[0] as TextContent | undefined)?.text).toBe(
+      `tail\n\n[command took 0.4s; context 50% of window]\n\n[Showing last lines. Full output: ${fullOutputPath}]`,
+    );
+    expect(truncResult?.structuredContent).toEqual({ wall_time_seconds: 0.4 });
+  });
+
+  it("returns undefined when disabled, for non-shell tools, or for nested tool calls", () => {
     const pi = fakePi();
     registerShellStatusLine(pi.api, () => false, "bash");
     const ctx = makeToolCtx({ tokens: 50, contextWindow: 100, percent: 50 });
@@ -199,5 +265,12 @@ describe("registerShellStatusLine", () => {
     registerShellStatusLine(enabledPi.api, () => true, "bash");
     const readEvent = { ...bashEvent, toolName: "read" } as unknown as ToolResultEvent;
     expect(enabledPi.handlers.tool_result[0](readEvent, ctx)).toBeUndefined();
+
+    const nestedEvent = {
+      ...bashEvent,
+      toolCallId: "parent-1/0",
+      parentToolCallId: "parent-1",
+    } as unknown as ToolResultEvent;
+    expect(enabledPi.handlers.tool_result[0](nestedEvent, ctx)).toBeUndefined();
   });
 });

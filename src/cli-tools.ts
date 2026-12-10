@@ -1,10 +1,21 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { platformShellTool } from "./shell.ts";
 
 export const PREFERRED_CLIS = ["rg", "fd", "fdfind", "jq", "yq", "sd", "tree"] as const;
 
-const WINDOWS_EXTENSIONS = [".exe", ".cmd", ".bat", ".com"];
+const DEFAULT_WINDOWS_EXTENSIONS = [".exe", ".cmd", ".bat", ".com", ".ps1"];
+
+function windowsExtensions(pathExt: string | undefined = process.env.PATHEXT): string[] {
+  const fromEnv =
+    pathExt
+      ?.split(";")
+      .map((ext) => ext.trim().toLowerCase())
+      .filter((ext) => ext.startsWith(".") && ext.length > 1) ?? [];
+  const base = fromEnv.length > 0 ? fromEnv : DEFAULT_WINDOWS_EXTENSIONS;
+  return [...new Set([...base, ".ps1"])];
+}
 
 function isExecutableFile(candidate: string): boolean {
   try {
@@ -28,7 +39,7 @@ function normalizePathDir(dir: string): string {
 
 function executableCandidates(name: string, dir: string): string[] {
   if (process.platform === "win32") {
-    return WINDOWS_EXTENSIONS.map((ext) => join(dir, `${name}${ext}`));
+    return windowsExtensions().map((ext) => join(dir, `${name}${ext}`));
   }
   return [join(dir, name)];
 }
@@ -51,15 +62,25 @@ export function findInstalledClis(names: readonly string[], pathDirs?: string[])
   return installed;
 }
 
-export function buildCliGuidelines(installed: Set<string>): string[] {
+export function buildCliGuidelines(
+  installed: Set<string>,
+  shellTool: "bash" | "powershell" = platformShellTool(),
+): string[] {
+  const isPowerShell = shellTool === "powershell";
   const bullets: string[] = [];
   if (installed.has("rg")) {
-    bullets.push("Use ripgrep (rg) as the grep tool, else grep");
+    bullets.push(
+      isPowerShell
+        ? "Use ripgrep (rg) for text search, else Select-String"
+        : "Use ripgrep (rg) as the grep tool, else grep",
+    );
   }
   if (installed.has("fd")) {
-    bullets.push("Use fd as the find tool, else find");
+    bullets.push(isPowerShell ? "Use fd for file search, else Get-ChildItem" : "Use fd as the find tool, else find");
   } else if (installed.has("fdfind")) {
-    bullets.push("Use fdfind as the find tool, else find");
+    bullets.push(
+      isPowerShell ? "Use fdfind for file search, else Get-ChildItem" : "Use fdfind as the find tool, else find",
+    );
   }
   if (installed.has("jq")) {
     bullets.push("jq is installed for JSON processing");
@@ -68,7 +89,9 @@ export function buildCliGuidelines(installed: Set<string>): string[] {
     bullets.push("yq is installed for YAML processing");
   }
   if (installed.has("sd")) {
-    bullets.push("Use sd as the sed alternative for find-and-replace");
+    bullets.push(
+      isPowerShell ? "sd is installed for find-and-replace" : "Use sd as the sed alternative for find-and-replace",
+    );
   }
   if (installed.has("tree")) {
     bullets.push("tree is installed for directory overviews");

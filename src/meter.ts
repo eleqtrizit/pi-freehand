@@ -1,6 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ContextUsage, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isFreehandEnabled } from "./enablement.ts";
 
 const METER_CUSTOM_TYPE = "pi-freehand-meter";
 
@@ -89,7 +88,7 @@ export function buildMeterText(facts: MeterFacts): string {
 
 export function registerMeter(
   pi: ExtensionAPI,
-  isEnabled: () => boolean = isFreehandEnabled,
+  isEnabled: () => boolean,
   shouldSkip: () => boolean = () => false,
 ): void {
   let startedAt = Date.now();
@@ -115,6 +114,14 @@ export function registerMeter(
       return;
     }
     lastUsage = usage;
+    estimatedCostUsd += turnCostUsd(usage, ctx.model?.cost);
+  });
+
+  pi.on("session_compact", (event, ctx) => {
+    const usage = event.compactionEntry.usage;
+    if (!usage) {
+      return;
+    }
     estimatedCostUsd += turnCostUsd(usage, ctx.model?.cost);
   });
 

@@ -1,14 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  applyMenuChoice,
-  initFromSettings,
-  isFreehandEnabled,
+  createEnablementState,
   menuOptions,
   readEnabledFromSettings,
-  resetSessionState,
   writeEnabledToSettings,
 } from "../src/enablement.ts";
 
@@ -29,7 +38,6 @@ function tempSettings(initialContent = "{}"): string {
 const [enablePermanent, enableSession, disablePermanent, disableSession] = menuOptions();
 
 afterEach(() => {
-  resetSessionState(tempSettings());
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -72,6 +80,24 @@ describe("read/write settings", () => {
     expect(readdirSync(dir)).toEqual(["settings.json"]);
   });
 
+  it.skipIf(process.platform === "win32")("preserves symlinks and restrictive permissions when writing", () => {
+    const targetDir = createTempDir();
+    const targetPath = join(targetDir, "real-settings.json");
+    writeFileSync(targetPath, '{"theme": "dark"}\n', "utf8");
+    chmodSync(targetPath, 0o600);
+
+    const linkDir = createTempDir();
+    const linkPath = join(linkDir, "settings.json");
+    symlinkSync(targetPath, linkPath);
+
+    writeEnabledToSettings(true, linkPath);
+
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(statSync(targetPath).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(targetPath, "utf8"))).toEqual({ theme: "dark", freehand: { enabled: true } });
+    expect(readdirSync(targetDir)).toEqual(["real-settings.json"]);
+  });
+
   it("throws and leaves the file untouched when settings.json is invalid JSON", () => {
     const path = tempSettings("{ not json");
     expect(() => writeEnabledToSettings(true, path)).toThrow();
@@ -102,53 +128,69 @@ describe("read/write settings", () => {
     expect(existsSync(path)).toBe(true);
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ freehand: { enabled: true } });
   });
-
-  it("does not mutate live settingsEnabled when writing to a custom path", () => {
-    const path = tempSettings();
-    initFromSettings(path);
-    expect(isFreehandEnabled()).toBe(false);
-    writeEnabledToSettings(true, path);
-    expect(isFreehandEnabled()).toBe(false);
-    initFromSettings(path);
-    expect(isFreehandEnabled()).toBe(true);
-  });
 });
 
-describe("applyMenuChoice", () => {
-  it("enable permanently writes settings and sets the session override", () => {
+describe("createEnablementState", () => {
+  it("isolates session overrides across independent instances", () => {
     const path = tempSettings();
-    const result = applyMenuChoice(enablePermanent, path);
-    expect(result?.changed).toBe(true);
+    const sessionA = createEnablementState();
+    const sessionB = createEnablementState();
+    sessionA.initFromSettings(path);
+    sessionB.initFromSettings(path);
+
+    sessionA.applyMenuChoice(enableSession, path);
+    expect(sessionA.isFreehandEnabled()).toBe(true);
+    expect(sessionB.isFreehandEnabled()).toBe(false);
+  });
+
+  it("initFromSettings clears any prior session override", () => {
+    const path = tempSettings();
+    const state = createEnablementState();
+    state.applyMenuChoice(enableSession, path);
+    expect(state.isFreehandEnabled()).toBe(true);
+    state.initFromSettings(path);
+    expect(state.isFreehandEnabled()).toBe(false);
+  });
+
+  it("enable permanently writes settings and enables the session", () => {
+    const path = tempSettings();
+    const state = createEnablementState();
+    const result = state.applyMenuChoice(enablePermanent, path);
+    expect(result?.message).toContain("enabled permanently");
     expect(readEnabledFromSettings(path)).toBe(true);
-    expect(isFreehandEnabled()).toBe(true);
+    expect(state.isFreehandEnabled()).toBe(true);
   });
 
   it("enable session-only activates without touching settings", () => {
     const path = tempSettings();
-    applyMenuChoice(enableSession, path);
-    expect(isFreehandEnabled()).toBe(true);
+    const state = createEnablementState();
+    state.applyMenuChoice(enableSession, path);
+    expect(state.isFreehandEnabled()).toBe(true);
     expect(readEnabledFromSettings(path)).toBe(false);
   });
 
   it("disable permanently clears settings and the session", () => {
     const path = tempSettings();
-    applyMenuChoice(enablePermanent, path);
-    applyMenuChoice(disablePermanent, path);
+    const state = createEnablementState();
+    state.applyMenuChoice(enablePermanent, path);
+    state.applyMenuChoice(disablePermanent, path);
     expect(readEnabledFromSettings(path)).toBe(false);
-    expect(isFreehandEnabled()).toBe(false);
+    expect(state.isFreehandEnabled()).toBe(false);
   });
 
   it("disable session-only wins until a reset", () => {
     const path = tempSettings();
-    applyMenuChoice(enablePermanent, path);
-    applyMenuChoice(disableSession);
-    expect(isFreehandEnabled()).toBe(false);
+    const state = createEnablementState();
+    state.applyMenuChoice(enablePermanent, path);
+    state.applyMenuChoice(disableSession, path);
+    expect(state.isFreehandEnabled()).toBe(false);
     expect(readEnabledFromSettings(path)).toBe(true);
-    resetSessionState(path);
-    expect(isFreehandEnabled()).toBe(true);
+    state.resetSessionState(path);
+    expect(state.isFreehandEnabled()).toBe(true);
   });
 
   it("an unknown choice changes nothing", () => {
-    expect(applyMenuChoice("nonsense")).toBeUndefined();
+    const state = createEnablementState();
+    expect(state.applyMenuChoice("nonsense")).toBeUndefined();
   });
 });

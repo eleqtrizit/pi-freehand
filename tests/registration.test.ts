@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, SessionBeforeCompactEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import registerFreehand from "../extensions/index.ts";
-import { applyMenuChoice, menuOptions, resetSessionState } from "../src/enablement.ts";
+import { menuOptions } from "../src/enablement.ts";
 import { platformShellTool } from "../src/shell.ts";
 
 type EventHandler = (event?: unknown, ctx?: unknown) => unknown;
@@ -42,6 +42,9 @@ function fakePi(
     emit,
     get activeTools() {
       return active;
+    },
+    setActiveToolsDirect(names: string[]) {
+      active = [...names];
     },
     addActiveTool(name: string) {
       active = [...active, name];
@@ -120,11 +123,11 @@ function compactEvent(signal = new AbortController().signal): SessionBeforeCompa
 
 const [enablePermanent, enableSession, , disableSession] = menuOptions();
 let agentDir = "";
+const extraTempDirs: string[] = [];
 
 beforeEach(() => {
   agentDir = mkdtempSync(join(tmpdir(), "pi-freehand-reg-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-  resetSessionState();
 });
 
 afterEach(() => {
@@ -132,6 +135,12 @@ afterEach(() => {
   if (agentDir) {
     rmSync(agentDir, { recursive: true, force: true });
     agentDir = "";
+  }
+  while (extraTempDirs.length > 0) {
+    const dir = extraTempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -159,6 +168,21 @@ describe("registerFreehand enablement and policy", () => {
     expect(pi.activeTools).toEqual([platformShellTool(), "web_search", "compact"]);
   });
 
+  it("isolates session-only enablement across fresh instances (/new, /resume, /fork)", async () => {
+    const first = fakePi();
+    registerFreehand(first.api);
+    await first.emit("session_start", { type: "session_start", reason: "startup" });
+    await first.commands.freehand.handler("", commandCtx(enableSession));
+    expect(first.activeTools).toContain("compact");
+
+    const second = fakePi();
+    registerFreehand(second.api);
+    expect(second.tools).toEqual([]);
+    await second.emit("session_start", { type: "session_start", reason: "new" });
+    expect(second.setActiveToolsSpy).not.toHaveBeenCalled();
+    expect(second.activeTools).not.toContain("compact");
+  });
+
   it("leaves prompt options untouched while disabled", async () => {
     const pi = fakePi();
     registerFreehand(pi.api);
@@ -174,30 +198,52 @@ describe("registerFreehand enablement and policy", () => {
     expect(options.toolGuidelines).toEqual({ bash: ["pi guideline"], web_search: ["mcp guideline"] });
   });
 
-  it("replaces prompt guidelines while preserving MCP toolGuidelines when enabled", async () => {
+  it("replaces prompt guidelines, suppresses built-in toolGuidelines across turns, includes detected CLIs, and preserves MCP toolGuidelines", async () => {
+    const binDir = mkdtempSync(join(tmpdir(), "pi-freehand-bin-"));
+    extraTempDirs.push(binDir);
+    const rgBin = join(binDir, process.platform === "win32" ? "rg.cmd" : "rg");
+    writeFileSync(rgBin, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+    if (process.platform !== "win32") {
+      chmodSync(rgBin, 0o755);
+    }
+    vi.stubEnv("PATH", binDir);
+
     const pi = fakePi();
     registerFreehand(pi.api);
     await pi.emit("session_start");
-    applyMenuChoice(enableSession);
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
 
+    const baseToolGuidelines: Record<string, string[]> = {
+      bash: ["pi bash rule"],
+      powershell: ["pi ps rule"],
+      read: ["pi read rule"],
+      web_search: ["mcp guideline"],
+    };
     const options = {
       promptGuidelines: ["Use the read tool to inspect files"],
-      toolGuidelines: { bash: ["pi bash rule"], read: ["pi read rule"], web_search: ["mcp guideline"] },
+      toolGuidelines: { ...baseToolGuidelines },
       sections: {} as Record<string, string>,
       selectedTools: [platformShellTool(), "compact"],
     };
     await pi.emit("before_agent_start", { systemPromptOptions: options });
+
     expect(options.promptGuidelines.join("\n")).toContain("one shell tool");
+    expect(options.promptGuidelines.join("\n")).toContain("ripgrep (rg)");
     expect(options.promptGuidelines.join("\n")).not.toContain("read tool to inspect files");
     expect(options.promptGuidelines.join("\n")).toContain("[meter]");
-    expect(options.toolGuidelines).toEqual({ web_search: ["mcp guideline"] });
+
+    const nextTurnToolGuidelines = { ...baseToolGuidelines, ...options.toolGuidelines };
+    expect(nextTurnToolGuidelines.bash).toEqual([]);
+    expect(nextTurnToolGuidelines.powershell).toEqual([]);
+    expect(nextTurnToolGuidelines.read).toEqual([]);
+    expect(nextTurnToolGuidelines.web_search).toEqual(["mcp guideline"]);
   });
 
-  it("injects a pi-freehand section when customPrompt (SYSTEM.md) is set", async () => {
+  it("injects a pi-freehand section when customPrompt (SYSTEM.md) is set without touching promptGuidelines or toolGuidelines", async () => {
     const pi = fakePi();
     registerFreehand(pi.api);
     await pi.emit("session_start");
-    applyMenuChoice(enableSession);
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
 
     const options = {
       customPrompt: "Custom system prompt from SYSTEM.md",
@@ -209,6 +255,8 @@ describe("registerFreehand enablement and policy", () => {
     await pi.emit("before_agent_start", { systemPromptOptions: options });
     expect(options.sections["pi-freehand"]).toContain("one shell tool");
     expect(options.sections["pi-freehand"]).toContain("[meter]");
+    expect(options.promptGuidelines).toEqual(["existing"]);
+    expect(options.toolGuidelines).toEqual({ bash: ["pi bash rule"] });
   });
 
   it("ensures the platform shell is activated even if absent from pi's initial active tools", async () => {
@@ -244,7 +292,59 @@ describe("registerFreehand enablement and policy", () => {
     expect(pi.activeTools).not.toContain("read");
   });
 
-  it("does not clobber active tools on a subsequent disabled session_start", async () => {
+  it("restores removed built-in tools on session_shutdown(reload) so /reload preserves tools across both session and permanent modes", async () => {
+    const piSession = fakePi(["bash", "read", "edit", "write", "web_search"]);
+    registerFreehand(piSession.api);
+    await piSession.emit("session_start", { type: "session_start", reason: "startup" });
+    await piSession.commands.freehand.handler("", commandCtx(enableSession));
+    expect(piSession.activeTools).toEqual(["bash", "web_search", "compact"]);
+
+    await piSession.emit("session_shutdown", { type: "session_shutdown", reason: "reload" });
+    expect(piSession.activeTools).toEqual(expect.arrayContaining(["bash", "read", "edit", "write", "web_search"]));
+    expect(piSession.activeTools).not.toContain("compact");
+
+    const piAfterReloadDisabled = fakePi(piSession.activeTools);
+    registerFreehand(piAfterReloadDisabled.api);
+    await piAfterReloadDisabled.emit("session_start", { type: "session_start", reason: "reload" });
+    expect(piAfterReloadDisabled.activeTools).toEqual(
+      expect.arrayContaining(["bash", "read", "edit", "write", "web_search"]),
+    );
+
+    writeFileSync(join(agentDir, "settings.json"), '{"freehand": {"enabled": true}}\n', "utf8");
+    const piPerm = fakePi(["bash", "read", "edit", "write"]);
+    registerFreehand(piPerm.api);
+    await piPerm.emit("session_start", { type: "session_start", reason: "startup" });
+    await piPerm.emit("session_shutdown", { type: "session_shutdown", reason: "reload" });
+
+    const piAfterReloadPerm = fakePi(piPerm.activeTools);
+    registerFreehand(piAfterReloadPerm.api);
+    await piAfterReloadPerm.emit("session_start", { type: "session_start", reason: "reload" });
+    expect(piAfterReloadPerm.activeTools).toEqual([platformShellTool(), "compact"]);
+
+    await piAfterReloadPerm.commands.freehand.handler("", commandCtx(disableSession));
+    expect(piAfterReloadPerm.activeTools).toEqual(expect.arrayContaining(["read", "edit", "write"]));
+    expect(piAfterReloadPerm.activeTools).not.toContain("compact");
+  });
+
+  it("re-syncs active tools on session_tree navigation when enabled or disabled", async () => {
+    const pi = fakePi(["bash", "read", "edit", "write", "web_search"]);
+    registerFreehand(pi.api);
+    await pi.emit("session_start", { type: "session_start", reason: "startup" });
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
+
+    pi.setActiveToolsDirect(["bash", "read", "edit", "write", "web_search"]);
+    await pi.emit("session_tree", { type: "session_tree", newLeafId: "leaf-1", oldLeafId: "leaf-2" });
+    expect(pi.activeTools).toEqual([platformShellTool(), "web_search", "compact"]);
+
+    await pi.commands.freehand.handler("", commandCtx(disableSession));
+    expect(pi.activeTools).toEqual(expect.arrayContaining(["read", "edit", "write", "web_search"]));
+
+    pi.setActiveToolsDirect([platformShellTool(), "web_search", "compact"]);
+    await pi.emit("session_tree", { type: "session_tree", newLeafId: "leaf-2", oldLeafId: "leaf-1" });
+    expect(pi.activeTools).toEqual([platformShellTool(), "web_search"]);
+  });
+
+  it("restores removed tools while preserving custom tools on a subsequent disabled session_start", async () => {
     const pi = fakePi(["bash", "read", "edit", "write"]);
     registerFreehand(pi.api);
     await pi.emit("session_start", { type: "session_start", reason: "startup" });
@@ -253,7 +353,7 @@ describe("registerFreehand enablement and policy", () => {
     pi.setActiveToolsSpy.mockClear();
     pi.addActiveTool("custom_tool");
     await pi.emit("session_start", { type: "session_start", reason: "new" });
-    expect(pi.activeTools).toContain("custom_tool");
+    expect(pi.activeTools).toEqual(expect.arrayContaining(["bash", "read", "edit", "write", "custom_tool"]));
     expect(pi.activeTools).not.toContain("compact");
   });
 
@@ -356,7 +456,22 @@ describe("registerFreehand enablement and policy", () => {
         modelRegistry: { streamSimple },
         ui: { notify: abortNotify },
       }),
-    ).toBeUndefined();
+    ).toEqual({ cancel: true });
     expect(abortNotify).not.toHaveBeenCalled();
+
+    const midAbortController = new AbortController();
+    const throwingStream = vi.fn(() => {
+      midAbortController.abort();
+      throw new Error("aborted stream");
+    });
+    const midAbortNotify = vi.fn();
+    expect(
+      await pi.emit("session_before_compact", compactEvent(midAbortController.signal), {
+        model: { provider: "anthropic", id: "test-model" },
+        modelRegistry: { streamSimple: throwingStream },
+        ui: { notify: midAbortNotify },
+      }),
+    ).toEqual({ cancel: true });
+    expect(midAbortNotify).not.toHaveBeenCalled();
   });
 });

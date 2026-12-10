@@ -84,26 +84,41 @@ describe("findInstalledClis", () => {
 });
 
 describe("buildCliGuidelines", () => {
-  it("emits the rg-over-grep bullet with its fallback when rg is installed", () => {
-    const bullets = buildCliGuidelines(new Set(["rg"]));
+  it("emits POSIX fallback bullets for bash", () => {
+    const bullets = buildCliGuidelines(new Set(["rg", "fd", "sd"]), "bash");
     expect(bullets).toContain("Use ripgrep (rg) as the grep tool, else grep");
+    expect(bullets).toContain("Use fd as the find tool, else find");
+    expect(bullets).toContain("Use sd as the sed alternative for find-and-replace");
   });
 
-  it("prefers fd but falls back to the fdfind spelling", () => {
-    expect(buildCliGuidelines(new Set(["fd"]))).toContain("Use fd as the find tool, else find");
-    expect(buildCliGuidelines(new Set(["fdfind"]))).toContain("Use fdfind as the find tool, else find");
-    expect(buildCliGuidelines(new Set(["fd", "fdfind"])).filter((b) => b.includes("find tool"))).toHaveLength(1);
+  it("emits PowerShell fallback bullets for powershell", () => {
+    const bullets = buildCliGuidelines(new Set(["rg", "fd", "sd"]), "powershell");
+    expect(bullets).toContain("Use ripgrep (rg) for text search, else Select-String");
+    expect(bullets).toContain("Use fd for file search, else Get-ChildItem");
+    expect(bullets).toContain("sd is installed for find-and-replace");
+    expect(bullets.join("\n")).not.toContain("else grep");
+    expect(bullets.join("\n")).not.toContain("else find");
+    expect(bullets.join("\n")).not.toContain("sed");
+  });
+
+  it("prefers fd over fdfind on both shells", () => {
+    expect(buildCliGuidelines(new Set(["fdfind"]), "bash")).toContain("Use fdfind as the find tool, else find");
+    expect(buildCliGuidelines(new Set(["fdfind"]), "powershell")).toContain(
+      "Use fdfind for file search, else Get-ChildItem",
+    );
+    expect(buildCliGuidelines(new Set(["fd", "fdfind"]), "bash").filter((b) => b.includes("find tool"))).toHaveLength(
+      1,
+    );
   });
 
   it("announces the processing and overview tools when present", () => {
-    const bullets = buildCliGuidelines(new Set(["jq", "yq", "sd", "tree"]));
+    const bullets = buildCliGuidelines(new Set(["jq", "yq", "tree"]), "bash");
     expect(bullets).toContain("jq is installed for JSON processing");
     expect(bullets).toContain("yq is installed for YAML processing");
-    expect(bullets).toContain("Use sd as the sed alternative for find-and-replace");
     expect(bullets).toContain("tree is installed for directory overviews");
   });
 
   it("emits no bullets when nothing matching is installed", () => {
-    expect(buildCliGuidelines(new Set(["grep", "find", "sed"]))).toEqual([]);
+    expect(buildCliGuidelines(new Set(["grep", "find", "sed"]), "bash")).toEqual([]);
   });
 });

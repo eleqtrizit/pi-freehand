@@ -1,17 +1,20 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { isFreehandEnabled } from "./enablement.ts";
 
 export interface CompactController {
   isCompactRequested(): boolean;
 }
 
-export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean = isFreehandEnabled): CompactController {
+export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean): CompactController {
   let compactRequested = false;
 
-  pi.on("session_start", () => {
+  const clearRequest = () => {
     compactRequested = false;
-  });
+  };
+
+  pi.on("session_start", clearRequest);
+  pi.on("session_tree", clearRequest);
+  pi.on("session_compact", clearRequest);
 
   pi.registerTool({
     name: "compact",
@@ -23,6 +26,7 @@ export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean =
     promptSnippet: "Condense earlier history into a summary whose summarizer instructions you write yourself",
     parameters: Type.Object({}),
     defaultActive: false,
+    exposure: "model-only",
     async execute() {
       if (!isEnabled()) {
         return {
@@ -87,6 +91,9 @@ export function registerCompactTool(pi: ExtensionAPI, isEnabled: () => boolean =
           },
           onError: (error) => {
             finish(() => {
+              if (error.message === "Compaction cancelled" || ctx.mode === "tui") {
+                return;
+              }
               ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
             });
           },

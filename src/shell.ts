@@ -1,28 +1,39 @@
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import type {
-  BashToolDetails,
-  ContextUsage,
-  ExtensionAPI,
-  PowerShellToolDetails,
+import {
+  type BashToolDetails,
+  type ContextUsage,
+  type ExtensionAPI,
+  isBashToolResult,
+  isPowerShellToolResult,
+  type PowerShellToolDetails,
 } from "@earendil-works/pi-coding-agent";
-import { isFreehandEnabled } from "./enablement.ts";
 
 export function platformShellTool(platform: NodeJS.Platform = process.platform): "bash" | "powershell" {
   return platform === "win32" ? "powershell" : "bash";
+}
+
+function formatContextStatus(contextUsage: ContextUsage | undefined): string {
+  if (contextUsage === undefined || !(contextUsage.contextWindow > 0)) {
+    return "context window unknown";
+  }
+  if (typeof contextUsage.percent === "number" && Number.isFinite(contextUsage.percent)) {
+    return `context ${Math.round(contextUsage.percent)}% of window`;
+  }
+  if (typeof contextUsage.tokens === "number" && Number.isFinite(contextUsage.tokens)) {
+    return `context ${Math.round((contextUsage.tokens / contextUsage.contextWindow) * 100)}% of window`;
+  }
+  return "context unknown (right after compaction)";
 }
 
 export function buildCommandStatus(
   wallTimeSeconds: number | undefined,
   contextUsage: ContextUsage | undefined,
 ): string {
-  const time = typeof wallTimeSeconds === "number" ? `${wallTimeSeconds.toFixed(1)}s` : "unknown time";
-  const context =
-    contextUsage === undefined
-      ? "context window unknown"
-      : typeof contextUsage.percent === "number"
-        ? `context ${Math.round(contextUsage.percent)}% of window`
-        : "context unknown (right after compaction)";
-  return `[command took ${time}; ${context}]`;
+  const time =
+    typeof wallTimeSeconds === "number" && Number.isFinite(wallTimeSeconds)
+      ? `${wallTimeSeconds.toFixed(1)}s`
+      : "unknown time";
+  return `[command took ${time}; ${formatContextStatus(contextUsage)}]`;
 }
 
 function insertStatusIntoText(text: string, status: string, details?: BashToolDetails | PowerShellToolDetails): string {
@@ -58,22 +69,27 @@ function extractWallTimeSeconds(structuredContent: unknown): number | undefined 
     return undefined;
   }
   const value = (structuredContent as { wall_time_seconds?: unknown }).wall_time_seconds;
-  return typeof value === "number" ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function registerShellStatusLine(
   pi: ExtensionAPI,
-  isEnabled: () => boolean = isFreehandEnabled,
+  isEnabled: () => boolean,
   shellName: "bash" | "powershell" = platformShellTool(),
 ): void {
   pi.on("tool_result", (event, ctx) => {
-    if (!isEnabled() || event.toolName !== shellName) {
+    if (!isEnabled() || event.parentToolCallId !== undefined) {
+      return undefined;
+    }
+    const isTargetShell =
+      (shellName === "bash" && isBashToolResult(event)) ||
+      (shellName === "powershell" && isPowerShellToolResult(event));
+    if (!isTargetShell) {
       return undefined;
     }
     const wallTimeSeconds = extractWallTimeSeconds(event.structuredContent);
     const status = buildCommandStatus(wallTimeSeconds, ctx.getContextUsage());
-    const details = event.details as BashToolDetails | PowerShellToolDetails | undefined;
-    const content = withStatusLineContent(event.content, status, details);
+    const content = withStatusLineContent(event.content, status, event.details);
     return {
       content,
       ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),

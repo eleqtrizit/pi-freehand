@@ -22,16 +22,16 @@ pi-freehand starts disabled. Run `/freehand` in a pi session and pick from the m
 
 Available after enabling with `/freehand`:
 
-| Stays available                                        | Notes                                                                                             |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `bash`                                                 | The one shell tool on macOS and Linux; model-set timeouts, per-result status line                 |
-| `powershell`                                           | The one shell tool on Windows, in bash's place: only one of the two shells is ever active         |
-| `compact`                                              | Model-authored compaction                                                                         |
-| MCP and other-extension tools (for example web search) | Stay active, including ones you install later                                                     |
-| Your AGENTS.md guidance                                | Stays in the system prompt's project context                                                      |
-| Skills                                                 | Stays listed and invocable                                                                        |
-| pi's prompt structure (preamble, tool list, docs)      | Keeps its shape, but pi's guideline bullets are replaced with pi-freehand's tool-reality guidance |
-| The per-run meter and overflow recovery                | Extension features                                                                                |
+| Stays available                                        | Notes                                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `bash`                                                 | The one shell tool on macOS and Linux; model-set timeouts, per-result status line                                         |
+| `powershell`                                           | The one shell tool on Windows, in bash's place: only one of the two shells is ever active                                 |
+| `compact`                                              | Model-authored compaction                                                                                                 |
+| MCP and other-extension tools (for example web search) | Stay active, including ones you install later                                                                             |
+| Your AGENTS.md guidance                                | Stays in the system prompt's project context                                                                              |
+| Skills                                                 | Stays listed and invocable on macOS and Linux (on Windows, pi 1.8.0 omits `<skills>` when `read` and `bash` are disabled) |
+| pi's prompt structure (preamble, tool list, docs)      | Keeps its shape, but pi's guideline bullets are replaced with pi-freehand's tool-reality guidance                         |
+| The per-run meter and overflow recovery                | Extension features                                                                                                        |
 
 Disabled on every platform:
 
@@ -53,7 +53,7 @@ pi 1.8.0 ships no web-search tool of its own; if you add one through an MCP serv
 - **Our own prompt guidance.** Pi's built-in guideline bullets in the system prompt's `<rules>` section are replaced with pi-freehand's tool-reality guidance: shell-first file work, the compact tool and its never-stored instructions, the status line, the meter, and overflow behavior. When a `SYSTEM.md` custom prompt is active, the guidance is injected into a dedicated `<pi-freehand>` section instead. The rest of pi's prompt keeps its shape: preamble, tool list, docs pointer, your AGENTS.md, skills, and MCP tool guidelines.
 - **Auto-detected CLI guidance.** When enabled, the extension scans pi's managed `~/.pi/agent/bin` directory and PATH for preferred CLIs and names the winners in the prompt: `rg` over `grep`, `fd` or `fdfind` over `find`, plus presence bullets for `jq`, `yq`, `sd`, and `tree` when installed.
 - **A per-run meter.** After each settled run, the model receives a `[meter]` message: context tokens out of the window, the last request's token split with the cached share, an estimated cost, and elapsed time.
-- **Model-authored compaction.** The `compact` tool takes no parameters. When compaction runs (from the tool, `/compact`, the context threshold, or overflow recovery), the model is asked in a throwaway side call to write the summarizer instructions from its own history. A second side call runs those instructions over the history and produces the summary. On any side-call failure, pi's default compaction runs instead.
+- **Model-authored compaction.** The `compact` tool takes no parameters. When compaction runs (from the tool, `/compact`, the context threshold, or overflow recovery), the model is asked in a throwaway side call to write the summarizer instructions from its own history (incorporating any `/compact <instructions>` focus without storing it). A second side call runs those instructions over the history and produces the summary. On any side-call failure, pi's default compaction runs instead.
 
 ### The prompt-never-stored invariant
 

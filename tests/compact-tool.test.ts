@@ -34,13 +34,14 @@ interface CompactCallbacks {
   onError?: (error: Error) => void;
 }
 
-function fakeAgentCtx() {
+function fakeAgentCtx(mode: "tui" | "rpc" | "print" = "rpc") {
   let script: (options: CompactCallbacks) => void = () => {};
   const compact = vi.fn((options: CompactCallbacks) => {
     script(options);
   });
   const notify = vi.fn();
   return {
+    mode,
     compact,
     notify,
     ui: { notify },
@@ -70,12 +71,13 @@ async function callCompactTool(pi: ReturnType<typeof fakePi>) {
 }
 
 describe("registerCompactTool", () => {
-  it("registers a parameter-free compact tool with defaultActive false", () => {
+  it("registers a parameter-free model-only compact tool with defaultActive false", () => {
     const pi = fakePi();
     registerCompactTool(pi.api, () => true);
     const tool = compactToolOf(pi.tools);
     expect(tool.name).toBe("compact");
     expect(tool.defaultActive).toBe(false);
+    expect(tool.exposure).toBe("model-only");
     const schema = tool.parameters as { properties?: Record<string, unknown> };
     expect(Object.keys(schema.properties ?? {})).toEqual([]);
   });
@@ -179,23 +181,35 @@ describe("registerCompactTool", () => {
     expect(options).toEqual({ triggerTurn: true });
   });
 
-  it("onError reports the failure to the user without sending a continuation message", async () => {
-    const pi = fakePi();
-    registerCompactTool(pi.api, () => true);
-    const agentCtx = fakeAgentCtx();
-    agentCtx.failNextCompact("window too small");
+  it("onError notifies in non-TUI modes, suppresses duplicate errors in TUI, and suppresses cancellations", async () => {
+    const rpcPi = fakePi();
+    registerCompactTool(rpcPi.api, () => true);
+    const rpcCtx = fakeAgentCtx("rpc");
+    rpcCtx.failNextCompact("window too small");
 
-    await callCompactTool(pi);
-    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, agentCtx);
+    await callCompactTool(rpcPi);
+    await rpcPi.emit("agent_settled", { type: "agent_settled", aborted: false }, rpcCtx);
 
-    expect(agentCtx.notify).toHaveBeenCalledWith(expect.stringContaining("window too small"), "error");
-    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(rpcCtx.notify).toHaveBeenCalledWith(expect.stringContaining("window too small"), "error");
+    expect(rpcPi.sendMessage).not.toHaveBeenCalled();
+
+    const cancelCtx = fakeAgentCtx("rpc");
+    cancelCtx.failNextCompact("Compaction cancelled");
+    await callCompactTool(rpcPi);
+    await rpcPi.emit("agent_settled", { type: "agent_settled", aborted: false }, cancelCtx);
+    expect(cancelCtx.notify).not.toHaveBeenCalled();
+
+    const tuiCtx = fakeAgentCtx("tui");
+    tuiCtx.failNextCompact("window too small");
+    await callCompactTool(rpcPi);
+    await rpcPi.emit("agent_settled", { type: "agent_settled", aborted: false }, tuiCtx);
+    expect(tuiCtx.notify).not.toHaveBeenCalled();
   });
 
   it("recovers and notifies when ctx.compact throws synchronously", async () => {
     const pi = fakePi();
     registerCompactTool(pi.api, () => true);
-    const agentCtx = fakeAgentCtx();
+    const agentCtx = fakeAgentCtx("tui");
     agentCtx.onCompact(() => {
       throw new Error("sync failure");
     });
@@ -223,16 +237,22 @@ describe("registerCompactTool", () => {
     expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("session_start clears a pending compact request", async () => {
+  it("clears a pending compact request on session_start, session_tree, and session_compact", async () => {
     const pi = fakePi();
     const controller = registerCompactTool(pi.api, () => true);
     const agentCtx = fakeAgentCtx();
     agentCtx.completeNextCompact();
 
     await callCompactTool(pi);
-    expect(controller.isCompactRequested()).toBe(true);
-
     await pi.emit("session_start", { type: "session_start", reason: "new" }, agentCtx);
+    expect(controller.isCompactRequested()).toBe(false);
+
+    await callCompactTool(pi);
+    await pi.emit("session_tree", { type: "session_tree", newLeafId: "n1", oldLeafId: "n0" }, agentCtx);
+    expect(controller.isCompactRequested()).toBe(false);
+
+    await callCompactTool(pi);
+    await pi.emit("session_compact", { type: "session_compact", reason: "threshold" }, agentCtx);
     expect(controller.isCompactRequested()).toBe(false);
 
     await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, agentCtx);

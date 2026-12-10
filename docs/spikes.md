@@ -28,8 +28,8 @@ own is required.
 
 ## (b) `ctx.compact()` from inside a tool aborts the run
 
-VERIFIED: `ctx.compact()` (`runner.js` ~697) forwards to the host context
-(`interactive-mode.js` ~1924), which calls `session.compact()`. `AgentSession.compact()`
+VERIFIED: `ctx.compact()` (`runner.js` ~697) calls `runner.compactFn(options)`, which
+`agent-session.js` (`_bindExtensionCore`) binds to `session.compact()`. `AgentSession.compact()`
 begins with `await this.abort()`, which aborts the current agent operation. A tool
 calling `ctx.compact()` from `execute()` would abort its own in-flight turn and tool
 batch.
@@ -89,3 +89,10 @@ Also confirmed live (json mode): `session.compact()` throws
 - `core/extensions/runner.js`: a `tool_result` handler that returns `content` without `structuredContent` causes pi to delete `structuredContent`. Handlers modifying `content` must forward `event.structuredContent`.
 - `core/agent-session.js`: `_emitAgentSettled()` passes `{ type: "agent_settled", aborted }`; `/new`, `/resume`, `/fork`, and Escape abort runs with `aborted: true`.
 - `core/system-prompt.js:101`: pi currently hardcodes `const readers = ["read", "bash"]` when deciding whether to include `<skills>`. On Windows, disabling both `read` and `bash` while activating `powershell` causes pi to omit `<skills>` (pi runtime limitation).
+- `core/agent-session.js:620`: `prepareNextTurnWithContext` merges `toolGuidelines` as `{ ..._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines }`. Suppressing built-in tool guidelines requires assigning `[]` instead of `delete`, otherwise turn 2+ resurrects base entries (such as bash's `PI_*` rule) and injects a mid-conversation `<rules>` patch.
+- `core/system-prompt.js:31-66`: `buildRules()` always emits pi's hardcoded shell-fallback and closing bullets around `toolGuidelines` and `promptGuidelines`; mutating `promptGuidelines` and setting built-in `toolGuidelines` entries to `[]` keeps other extensions' and dynamic tools' guidelines working cleanly.
+- `core/agent-session.js:3147-3171`: `AgentSession.reload()` emits `session_shutdown` (`reason: "reload"`) before snapshotting `getActiveToolNames()` for the rebuilt runtime. Restoring modified tools on `session_shutdown` (`reason: "reload"`) keeps `/reload` from carrying a stripped active set forward.
+- `core/agent-session.js:3536-3545`: `navigateTree()` calls `_restoreToolsFromTranscript()` and emits `session_tree` without emitting `session_start`. Tool policy must re-sync on `session_tree`.
+- `core/extensions/loader.js:492-519`: `loadExtensionModule` caches loaded extension modules across `/new`, `/resume`, and `/fork` within the same reload generation, so enablement state must live per extension instance rather than at module scope.
+- `core/agent-session.js:1537-1557`: `_handlePostAgentRun()` runs auto-compaction (`session_compact`) before `_emitAgentSettled()`. Deferred `compact` tool requests must clear on `session_compact` to avoid a redundant `Already compacted` call.
+- `core/agent-session.js:2398-2431`: manual `AgentSession.compact()` has no `signal.aborted` check between `session_before_compact` returning `undefined` and calling `_runDefaultCompaction()`. Aborted hooks must return `{ cancel: true }` to short-circuit cleanly.

@@ -3,13 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { buildCliGuidelines, findInstalledClis, PREFERRED_CLIS } from "../src/cli-tools.ts";
 import { type CompactController, registerCompactTool } from "../src/compact-tool.ts";
 import { type CompactionDeps, modelAuthoredCompaction } from "../src/compaction.ts";
-import {
-  applyMenuChoice,
-  initFromSettings,
-  isFreehandEnabled,
-  menuOptions,
-  resetSessionState,
-} from "../src/enablement.ts";
+import { createEnablementState, menuOptions } from "../src/enablement.ts";
 import { registerMeter } from "../src/meter.ts";
 import { buildPromptGuidelines } from "../src/prompt.ts";
 import { platformShellTool, registerShellStatusLine } from "../src/shell.ts";
@@ -58,6 +52,7 @@ function compactionDeps(ctx: ExtensionContext): CompactionDeps {
 export default function registerFreehand(pi: ExtensionAPI) {
   const shellTool = platformShellTool();
   const disabledTools = disabledToolsFor(shellTool);
+  const enablement = createEnablementState();
 
   let compactController: CompactController | null = null;
   let cliGuidelines: string[] = [];
@@ -70,17 +65,41 @@ export default function registerFreehand(pi: ExtensionAPI) {
     if (compactController !== null) {
       return;
     }
-    compactController = registerCompactTool(pi);
+    compactController = registerCompactTool(pi, enablement.isFreehandEnabled);
+  };
+
+  const restoreToolPolicy = () => {
+    const restored = new Set(pi.getActiveTools());
+    restored.delete(COMPACT_TOOL_NAME);
+    if (addedPlatformShell) {
+      restored.delete(shellTool);
+    }
+    for (const name of removedTools) {
+      restored.add(name);
+    }
+    pi.setActiveTools([...restored]);
+    removedTools = [];
+    addedPlatformShell = false;
+    policyApplied = false;
+    cliGuidelines = [];
   };
 
   const applyToolPolicy = () => {
-    if (isFreehandEnabled()) {
+    if (enablement.isFreehandEnabled()) {
       ensureCompactTool();
       const current = pi.getActiveTools();
       if (!policyApplied) {
         removedTools = current.filter((name) => disabledTools.has(name));
         addedPlatformShell = !current.includes(shellTool);
         policyApplied = true;
+      } else {
+        const tracked = new Set(removedTools);
+        for (const name of current) {
+          if (disabledTools.has(name) && !tracked.has(name)) {
+            tracked.add(name);
+            removedTools.push(name);
+          }
+        }
       }
       const next = current.filter((name) => !disabledTools.has(name));
       if (!next.includes(shellTool)) {
@@ -90,24 +109,13 @@ export default function registerFreehand(pi: ExtensionAPI) {
         next.push(COMPACT_TOOL_NAME);
       }
       pi.setActiveTools(next);
-      cliGuidelines = buildCliGuidelines(findInstalledClis(PREFERRED_CLIS));
+      cliGuidelines = buildCliGuidelines(findInstalledClis(PREFERRED_CLIS), shellTool);
       return;
     }
 
     cliGuidelines = [];
     if (policyApplied) {
-      const restored = new Set(pi.getActiveTools());
-      restored.delete(COMPACT_TOOL_NAME);
-      if (addedPlatformShell) {
-        restored.delete(shellTool);
-      }
-      for (const name of removedTools) {
-        restored.add(name);
-      }
-      pi.setActiveTools([...restored]);
-      removedTools = [];
-      addedPlatformShell = false;
-      policyApplied = false;
+      restoreToolPolicy();
       return;
     }
 
@@ -117,10 +125,10 @@ export default function registerFreehand(pi: ExtensionAPI) {
     }
   };
 
-  initFromSettings();
-  registerShellStatusLine(pi, isFreehandEnabled, shellTool);
-  registerMeter(pi, isFreehandEnabled, () => compactController?.isCompactRequested() ?? false);
-  if (isFreehandEnabled()) {
+  enablement.initFromSettings();
+  registerShellStatusLine(pi, enablement.isFreehandEnabled, shellTool);
+  registerMeter(pi, enablement.isFreehandEnabled, () => compactController?.isCompactRequested() ?? false);
+  if (enablement.isFreehandEnabled()) {
     ensureCompactTool();
   }
 
@@ -136,7 +144,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
         return;
       }
       try {
-        const result = applyMenuChoice(choice);
+        const result = enablement.applyMenuChoice(choice);
         if (!result) {
           return;
         }
@@ -150,16 +158,28 @@ export default function registerFreehand(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async () => {
-    resetSessionState();
-    removedTools = [];
-    addedPlatformShell = false;
-    policyApplied = false;
+    enablement.resetSessionState();
     sessionDate = localIsoDate();
+    if (enablement.isFreehandEnabled()) {
+      removedTools = [];
+      addedPlatformShell = false;
+      policyApplied = false;
+    }
     applyToolPolicy();
   });
 
+  pi.on("session_tree", async () => {
+    applyToolPolicy();
+  });
+
+  pi.on("session_shutdown", async (event) => {
+    if (event.reason === "reload" && policyApplied) {
+      restoreToolPolicy();
+    }
+  });
+
   pi.on("before_agent_start", async (event) => {
-    if (!isFreehandEnabled()) {
+    if (!enablement.isFreehandEnabled()) {
       return;
     }
     const guidelines = buildPromptGuidelines(
@@ -176,21 +196,22 @@ export default function registerFreehand(pi: ExtensionAPI) {
     }
     event.systemPromptOptions.promptGuidelines = guidelines;
     for (const toolName of BUILT_IN_MANAGED_TOOLS) {
-      delete event.systemPromptOptions.toolGuidelines[toolName];
+      event.systemPromptOptions.toolGuidelines[toolName] = [];
     }
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
-    if (!isFreehandEnabled()) {
+    if (!enablement.isFreehandEnabled()) {
       return undefined;
     }
     try {
       return await modelAuthoredCompaction(event, compactionDeps(ctx));
     } catch (error) {
-      if (!event.signal.aborted) {
-        const message = error instanceof Error ? error.message : String(error);
-        ctx.ui.notify(`Model-authored compaction failed (${message}); using pi's default compaction.`, "warning");
+      if (event.signal.aborted) {
+        return { cancel: true };
       }
+      const message = error instanceof Error ? error.message : String(error);
+      ctx.ui.notify(`Model-authored compaction failed (${message}); using pi's default compaction.`, "warning");
       return undefined;
     }
   });
