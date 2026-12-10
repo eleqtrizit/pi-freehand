@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createEnablementState,
   menuOptions,
+  projectSettingsPath,
   readEnabledFromSettings,
   writeEnabledToSettings,
 } from "../src/enablement.ts";
@@ -35,7 +36,7 @@ function tempSettings(initialContent = "{}"): string {
   return path;
 }
 
-const [enablePermanent, enableSession, disablePermanent, disableSession] = menuOptions();
+const [enableFolder, enableSession, enableGlobal, disableFolder, disableSession, disableGlobal] = menuOptions();
 
 afterEach(() => {
   while (tempDirs.length > 0) {
@@ -141,72 +142,146 @@ describe("read/write settings", () => {
   });
 });
 
+describe("menuOptions", () => {
+  it("lists folder, session, and global choices for enable and disable", () => {
+    expect(menuOptions()).toEqual([
+      "Enable permanently for this folder (./.pi/settings.json)",
+      "Enable temporarily for this session",
+      "Enable permanently globally (~/.pi/agent/settings.json)",
+      "Disable permanently for this folder (./.pi/settings.json)",
+      "Disable temporarily for this session",
+      "Disable permanently globally (~/.pi/agent/settings.json)",
+    ]);
+  });
+});
+
 describe("createEnablementState", () => {
   it("isolates session overrides across independent instances", () => {
-    const path = tempSettings();
+    const globalPath = tempSettings();
     const sessionA = createEnablementState();
     const sessionB = createEnablementState();
-    sessionA.initFromSettings(path);
-    sessionB.initFromSettings(path);
+    sessionA.initFromSettings({ globalPath });
+    sessionB.initFromSettings({ globalPath });
 
-    sessionA.applyMenuChoice(enableSession, path);
+    sessionA.applyMenuChoice(enableSession, { globalPath });
     expect(sessionA.isFreehandEnabled()).toBe(true);
     expect(sessionB.isFreehandEnabled()).toBe(false);
   });
 
   it("initFromSettings clears any prior session override", () => {
-    const path = tempSettings();
+    const globalPath = tempSettings();
     const state = createEnablementState();
-    state.applyMenuChoice(enableSession, path);
+    state.applyMenuChoice(enableSession, { globalPath });
     expect(state.isFreehandEnabled()).toBe(true);
-    state.initFromSettings(path);
+    state.initFromSettings({ globalPath });
     expect(state.isFreehandEnabled()).toBe(false);
   });
 
-  it("enable permanently writes settings and enables the session", () => {
-    const path = tempSettings();
+  it("enable permanently globally writes global settings and enables the session", () => {
+    const globalPath = tempSettings();
+    const cwd = createTempDir();
     const state = createEnablementState();
-    const result = state.applyMenuChoice(enablePermanent, path);
-    expect(result?.message).toContain("enabled permanently");
-    expect(readEnabledFromSettings(path)).toBe(true);
+    const result = state.applyMenuChoice(enableGlobal, { globalPath, cwd });
+    expect(result?.message).toContain("enabled permanently globally");
+    expect(readEnabledFromSettings(globalPath)).toBe(true);
+    expect(existsSync(projectSettingsPath(cwd))).toBe(false);
     expect(state.isFreehandEnabled()).toBe(true);
   });
 
-  it("enable session-only activates without touching settings", () => {
-    const path = tempSettings();
+  it("enable and disable permanently for this folder write ./.pi/settings.json without touching global settings", () => {
+    const globalPath = tempSettings();
+    const cwd = createTempDir();
+    const folderPath = projectSettingsPath(cwd);
     const state = createEnablementState();
-    state.applyMenuChoice(enableSession, path);
+
+    const enableResult = state.applyMenuChoice(enableFolder, { globalPath, cwd });
+    expect(enableResult?.message).toContain("enabled permanently for this folder");
+    expect(readEnabledFromSettings(folderPath)).toBe(true);
+    expect(readEnabledFromSettings(globalPath)).toBe(false);
     expect(state.isFreehandEnabled()).toBe(true);
-    expect(readEnabledFromSettings(path)).toBe(false);
+
+    const disableResult = state.applyMenuChoice(disableFolder, { globalPath, cwd });
+    expect(disableResult?.message).toContain("disabled permanently for this folder");
+    expect(readEnabledFromSettings(folderPath)).toBe(false);
+    expect(state.isFreehandEnabled()).toBe(false);
   });
 
-  it("disable permanently clears settings and the session", () => {
-    const path = tempSettings();
+  it("gives folder ./.pi/settings.json precedence over global settings when trusted, and falls back to global when unset", () => {
+    const globalPath = tempSettings('{"freehand": {"enabled": true}}');
+    const cwd = createTempDir();
+    const folderPath = projectSettingsPath(cwd);
     const state = createEnablementState();
-    state.applyMenuChoice(enablePermanent, path);
-    state.applyMenuChoice(disablePermanent, path);
-    expect(readEnabledFromSettings(path)).toBe(false);
+
+    state.resetSessionState({ globalPath, cwd, projectTrusted: true });
+    expect(state.isFreehandEnabled()).toBe(true);
+
+    writeEnabledToSettings(false, folderPath);
+    state.resetSessionState({ globalPath, cwd, projectTrusted: true });
+    expect(state.isFreehandEnabled()).toBe(false);
+
+    writeFileSync(folderPath, '{"freehand": {"enabled": "not-bool"}}\n', "utf8");
+    state.resetSessionState({ globalPath, cwd, projectTrusted: true });
+    expect(state.isFreehandEnabled()).toBe(true);
+
+    writeEnabledToSettings(false, globalPath);
+    writeEnabledToSettings(true, folderPath);
+    state.resetSessionState({ globalPath, cwd, projectTrusted: true });
+    expect(state.isFreehandEnabled()).toBe(true);
+  });
+
+  it("ignores folder ./.pi/settings.json when projectTrusted is false and warns on folder writes", () => {
+    const globalPath = tempSettings('{"freehand": {"enabled": false}}');
+    const cwd = createTempDir();
+    const folderPath = projectSettingsPath(cwd);
+    writeEnabledToSettings(true, folderPath);
+
+    const state = createEnablementState();
+    state.resetSessionState({ globalPath, cwd, projectTrusted: false });
+    expect(state.isFreehandEnabled()).toBe(false);
+
+    const result = state.applyMenuChoice(enableFolder, { globalPath, cwd, projectTrusted: false });
+    expect(result?.message).toContain("Trust this project");
+    expect(state.isFreehandEnabled()).toBe(true);
+    expect(readEnabledFromSettings(folderPath)).toBe(true);
+  });
+
+  it("enable session-only activates without touching global or folder settings", () => {
+    const globalPath = tempSettings();
+    const cwd = createTempDir();
+    const state = createEnablementState();
+    state.applyMenuChoice(enableSession, { globalPath, cwd });
+    expect(state.isFreehandEnabled()).toBe(true);
+    expect(readEnabledFromSettings(globalPath)).toBe(false);
+    expect(existsSync(projectSettingsPath(cwd))).toBe(false);
+  });
+
+  it("disable permanently globally clears settings and the session", () => {
+    const globalPath = tempSettings();
+    const state = createEnablementState();
+    state.applyMenuChoice(enableGlobal, { globalPath });
+    state.applyMenuChoice(disableGlobal, { globalPath });
+    expect(readEnabledFromSettings(globalPath)).toBe(false);
     expect(state.isFreehandEnabled()).toBe(false);
   });
 
   it("disable session-only wins until a reset", () => {
-    const path = tempSettings();
+    const globalPath = tempSettings();
     const state = createEnablementState();
-    state.applyMenuChoice(enablePermanent, path);
-    state.applyMenuChoice(disableSession, path);
+    state.applyMenuChoice(enableGlobal, { globalPath });
+    state.applyMenuChoice(disableSession, { globalPath });
     expect(state.isFreehandEnabled()).toBe(false);
-    expect(readEnabledFromSettings(path)).toBe(true);
-    state.resetSessionState(path);
+    expect(readEnabledFromSettings(globalPath)).toBe(true);
+    state.resetSessionState({ globalPath });
     expect(state.isFreehandEnabled()).toBe(true);
   });
 
   it("leaves in-memory state unchanged on write failure and unknown menu choices", () => {
     const brokenPath = tempSettings("{ broken");
     const state = createEnablementState();
-    expect(() => state.applyMenuChoice(enablePermanent, brokenPath)).toThrow();
+    expect(() => state.applyMenuChoice(enableGlobal, { globalPath: brokenPath })).toThrow();
     expect(state.isFreehandEnabled()).toBe(false);
 
-    expect(state.applyMenuChoice("nonsense", brokenPath)).toBeUndefined();
+    expect(state.applyMenuChoice("nonsense", { globalPath: brokenPath })).toBeUndefined();
     expect(state.isFreehandEnabled()).toBe(false);
   });
 });

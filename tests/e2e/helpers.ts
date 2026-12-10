@@ -8,6 +8,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createCodemodeExtension,
   type ExtensionError,
   type ExtensionUIContext,
   SessionManager,
@@ -339,10 +340,12 @@ interface RecordedNotification {
 
 interface RealPiHarnessOptions {
   freehandEnabled?: boolean;
+  projectFreehandEnabled?: boolean;
   keepRecentTokens?: number;
   systemMd?: string;
   customTools?: ToolDefinition[];
   additionalExtensionPaths?: string[];
+  enableCodemodeExtension?: boolean;
   tools?: string[];
   noTools?: "all" | "builtin";
 }
@@ -452,6 +455,14 @@ export async function createRealPiHarness(options?: RealPiHarnessOptions): Promi
     keepRecentTokens: options?.keepRecentTokens,
     systemMd: options?.systemMd,
   });
+  if (options?.projectFreehandEnabled !== undefined) {
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "settings.json"),
+      `${JSON.stringify({ freehand: { enabled: options.projectFreehandEnabled } }, null, 2)}\n`,
+      "utf8",
+    );
+  }
 
   const menuChoices: Array<string | undefined> = [];
   const notifications: RecordedNotification[] = [];
@@ -472,6 +483,7 @@ export async function createRealPiHarness(options?: RealPiHarnessOptions): Promi
           noThemes: true,
           noContextFiles: true,
           additionalExtensionPaths: extensionPaths,
+          extensionFactories: options?.enableCodemodeExtension ? [createCodemodeExtension()] : undefined,
         },
       });
       const model = services.modelRuntime.getModel("local-e2e", "e2e-model");

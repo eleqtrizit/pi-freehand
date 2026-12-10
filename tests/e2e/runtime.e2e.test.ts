@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { menuOptions } from "../../src/enablement.ts";
+import { menuOptions, projectSettingsPath } from "../../src/enablement.ts";
 import { platformShellTool } from "../../src/shell.ts";
 import {
   createRealPiHarness,
@@ -15,7 +15,7 @@ import {
   systemMessagesText,
 } from "./helpers.ts";
 
-const [, enableSession, , disableSession] = menuOptions();
+const [enableFolder, enableSession, , disableFolder, disableSession] = menuOptions();
 const harnesses: RealPiHarness[] = [];
 const extraDirs: string[] = [];
 
@@ -376,5 +376,66 @@ describe("pi-freehand real AgentSessionRuntime E2E", () => {
       harness.notifications.some((n) => n.type === "warning" && n.message.includes("Model-authored compaction failed")),
     ).toBe(true);
     expect(harness.extensionErrors).toEqual([]);
+  });
+
+  it("activates built-in codemode when enabled, keeps its guideline, and deactivates it on disable and reload", async () => {
+    const shell = platformShellTool();
+    const harness = await bootHarness({ enableCodemodeExtension: true });
+
+    harness.llm.enqueue({ type: "message", text: "disabled with codemode available" });
+    await harness.session.prompt("check disabled tools");
+    expect(declaredToolNames(harness.llm.requests[0])).not.toContain("codemode");
+
+    await harness.selectFreehandMenu(enableSession);
+    expect(harness.session.getActiveToolNames()).toEqual([shell, "compact", "codemode"]);
+
+    harness.llm.enqueue({ type: "message", text: "enabled with codemode active" });
+    await harness.session.prompt("check enabled tools");
+    const enabledReq = harness.llm.requests[1];
+    expect(declaredToolNames(enabledReq)).toEqual([shell, "compact", "codemode"]);
+    expect(systemMessagesText(enabledReq)).toContain("Use codemode");
+    expect(systemMessagesText(enabledReq)).toContain("one shell tool");
+
+    await harness.selectFreehandMenu(disableSession);
+    expect(harness.session.getActiveToolNames()).not.toContain("codemode");
+    expect(harness.session.getActiveToolNames()).not.toContain("compact");
+
+    await harness.selectFreehandMenu(enableSession);
+    expect(harness.session.getActiveToolNames()).toContain("codemode");
+    await harness.session.reload();
+    expect(harness.session.getActiveToolNames()).not.toContain("codemode");
+    expect(harness.extensionErrors).toEqual([]);
+  });
+
+  it("persists per-folder enablement in ./.pi/settings.json and overrides global settings across reload and /new", async () => {
+    const shell = platformShellTool();
+    const harness = await bootHarness({ freehandEnabled: false, enableCodemodeExtension: true });
+
+    await harness.selectFreehandMenu(enableFolder);
+    const folderFile = projectSettingsPath(harness.cwd);
+    expect(JSON.parse(readFileSync(folderFile, "utf8"))).toEqual({ freehand: { enabled: true } });
+    expect(harness.session.getActiveToolNames()).toEqual([shell, "compact", "codemode"]);
+
+    await harness.session.reload();
+    expect(harness.session.getActiveToolNames()).toEqual([shell, "compact", "codemode"]);
+
+    await harness.runtime.newSession();
+    expect(harness.session.getActiveToolNames()).toEqual([shell, "compact", "codemode"]);
+
+    await harness.selectFreehandMenu(disableFolder);
+    expect(JSON.parse(readFileSync(folderFile, "utf8"))).toEqual({ freehand: { enabled: false } });
+    expect(harness.session.getActiveToolNames()).not.toContain("compact");
+    expect(harness.session.getActiveToolNames()).not.toContain("codemode");
+
+    const globalOnFolderOff = await bootHarness({
+      freehandEnabled: true,
+      projectFreehandEnabled: false,
+      enableCodemodeExtension: true,
+    });
+    expect(globalOnFolderOff.session.getActiveToolNames()).not.toContain("compact");
+    expect(globalOnFolderOff.session.getActiveToolNames()).not.toContain("codemode");
+    expect(globalOnFolderOff.session.getActiveToolNames()).toContain("read");
+    expect(harness.extensionErrors).toEqual([]);
+    expect(globalOnFolderOff.extensionErrors).toEqual([]);
   });
 });

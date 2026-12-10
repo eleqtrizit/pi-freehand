@@ -9,6 +9,7 @@ import { buildPromptGuidelines } from "../src/prompt.ts";
 import { platformShellTool, registerShellStatusLine } from "../src/shell.ts";
 
 const COMPACT_TOOL_NAME = "compact";
+const CODEMODE_TOOL_NAME = "codemode";
 
 const BUILT_IN_MANAGED_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls", "bash", "powershell"]);
 
@@ -59,7 +60,16 @@ export default function registerFreehand(pi: ExtensionAPI) {
   let sessionDate = localIsoDate();
   let removedTools: string[] = [];
   let addedPlatformShell = false;
+  let addedCodemode = false;
   let policyApplied = false;
+
+  const isCodemodeAvailable = () =>
+    pi.getAllTools().some((tool) => tool.name === CODEMODE_TOOL_NAME && tool.exposure !== "hidden");
+
+  const sessionSettingsOptions = (ctx: ExtensionContext) => ({
+    cwd: ctx.cwd,
+    projectTrusted: ctx.isProjectTrusted(),
+  });
 
   const ensureCompactTool = () => {
     if (compactToolRegistered) {
@@ -75,12 +85,16 @@ export default function registerFreehand(pi: ExtensionAPI) {
     if (addedPlatformShell) {
       restored.delete(shellTool);
     }
+    if (addedCodemode) {
+      restored.delete(CODEMODE_TOOL_NAME);
+    }
     for (const name of removedTools) {
       restored.add(name);
     }
     pi.setActiveTools([...restored]);
     removedTools = [];
     addedPlatformShell = false;
+    addedCodemode = false;
     policyApplied = false;
     cliGuidelines = [];
   };
@@ -89,9 +103,11 @@ export default function registerFreehand(pi: ExtensionAPI) {
     if (enablement.isFreehandEnabled()) {
       ensureCompactTool();
       const current = pi.getActiveTools();
+      const codemodeAvailable = isCodemodeAvailable();
       if (!policyApplied) {
         removedTools = current.filter((name) => disabledTools.has(name));
         addedPlatformShell = !current.includes(shellTool);
+        addedCodemode = codemodeAvailable && !current.includes(CODEMODE_TOOL_NAME);
         policyApplied = true;
       } else {
         const tracked = new Set(removedTools);
@@ -104,6 +120,9 @@ export default function registerFreehand(pi: ExtensionAPI) {
         if (!current.includes(shellTool)) {
           addedPlatformShell = true;
         }
+        if (codemodeAvailable && !current.includes(CODEMODE_TOOL_NAME)) {
+          addedCodemode = true;
+        }
       }
       const next = current.filter((name) => !disabledTools.has(name));
       if (!next.includes(shellTool)) {
@@ -111,6 +130,9 @@ export default function registerFreehand(pi: ExtensionAPI) {
       }
       if (!next.includes(COMPACT_TOOL_NAME)) {
         next.push(COMPACT_TOOL_NAME);
+      }
+      if (codemodeAvailable && !next.includes(CODEMODE_TOOL_NAME)) {
+        next.push(CODEMODE_TOOL_NAME);
       }
       pi.setActiveTools(next);
       cliGuidelines = buildCliGuidelines(findInstalledClis(PREFERRED_CLIS), shellTool);
@@ -137,7 +159,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
   }
 
   pi.registerCommand("freehand", {
-    description: "Enable or disable pi-freehand (permanently or for this session)",
+    description: "Enable or disable pi-freehand (for this folder, session, or globally)",
     handler: async (_args, ctx) => {
       if (!ctx.hasUI) {
         ctx.ui.notify("pi-freehand: run /freehand in an interactive session to use the menu.", "warning");
@@ -148,7 +170,7 @@ export default function registerFreehand(pi: ExtensionAPI) {
         return;
       }
       try {
-        const result = enablement.applyMenuChoice(choice);
+        const result = enablement.applyMenuChoice(choice, sessionSettingsOptions(ctx));
         if (!result) {
           return;
         }
@@ -161,12 +183,13 @@ export default function registerFreehand(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", async () => {
-    enablement.resetSessionState();
+  pi.on("session_start", async (_event, ctx) => {
+    enablement.resetSessionState(sessionSettingsOptions(ctx));
     sessionDate = localIsoDate();
     if (enablement.isFreehandEnabled()) {
       removedTools = [];
       addedPlatformShell = false;
+      addedCodemode = false;
       policyApplied = false;
     }
     applyToolPolicy();

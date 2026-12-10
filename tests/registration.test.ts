@@ -1,17 +1,23 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, SessionBeforeCompactEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import registerFreehand from "../extensions/index.ts";
-import { menuOptions } from "../src/enablement.ts";
+import { menuOptions, projectSettingsPath } from "../src/enablement.ts";
 import { platformShellTool } from "../src/shell.ts";
 
 type EventHandler = (event?: unknown, ctx?: unknown) => unknown;
 
+interface RegisteredToolStub {
+  name: string;
+  exposure?: string;
+}
+
 function fakePi(
   initialTools: string[] = ["bash", "powershell", "read", "edit", "write", "grep", "find", "ls", "web_search"],
+  extraRegisteredTools: RegisteredToolStub[] = [],
 ) {
   const tools: ToolDefinition[] = [];
   const handlers: Record<string, EventHandler[]> = {};
@@ -21,11 +27,16 @@ function fakePi(
     active = [...names];
   });
   let active: string[] = [...initialTools];
+  const defaultSessionCtx = () => ({
+    cwd: projectDir,
+    isProjectTrusted: () => true,
+  });
 
-  async function emit(event: string, payload: unknown = {}, ctx: unknown = {}): Promise<unknown> {
+  async function emit(event: string, payload: unknown = {}, ctx?: unknown): Promise<unknown> {
+    const resolvedCtx = ctx === undefined ? (event === "session_start" ? defaultSessionCtx() : {}) : ctx;
     let lastResult: unknown;
     for (const handler of handlers[event] ?? []) {
-      const result = await handler(payload, ctx);
+      const result = await handler(payload, resolvedCtx);
       if (result !== undefined) {
         lastResult = result;
       }
@@ -60,6 +71,11 @@ function fakePi(
         commands[name] = options;
       },
       getActiveTools: () => [...active],
+      getAllTools: () => [
+        ...initialTools.map((name) => ({ name, exposure: "direct" })),
+        ...extraRegisteredTools,
+        ...tools.map((definition) => ({ name: definition.name, exposure: definition.exposure ?? "direct" })),
+      ],
       setActiveTools: setActiveToolsSpy,
       sendMessage,
       on: (event: string, handler: EventHandler) => {
@@ -70,8 +86,10 @@ function fakePi(
   };
 }
 
-function commandCtx(choice: string | undefined, hasUI = true) {
+function commandCtx(choice: string | undefined, hasUI = true, options?: { cwd?: string; projectTrusted?: boolean }) {
   return {
+    cwd: options?.cwd ?? projectDir,
+    isProjectTrusted: () => options?.projectTrusted ?? true,
     mode: hasUI ? "tui" : "print",
     hasUI,
     ui: {
@@ -121,12 +139,14 @@ function compactEvent(signal = new AbortController().signal): SessionBeforeCompa
   };
 }
 
-const [enablePermanent, enableSession, disablePermanent, disableSession] = menuOptions();
+const [enableFolder, enableSession, enableGlobal, disableFolder, disableSession, disableGlobal] = menuOptions();
 let agentDir = "";
+let projectDir = "";
 const extraTempDirs: string[] = [];
 
 beforeEach(() => {
   agentDir = mkdtempSync(join(tmpdir(), "pi-freehand-reg-"));
+  projectDir = mkdtempSync(join(tmpdir(), "pi-freehand-proj-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   vi.stubEnv("PATH", "");
 });
@@ -136,6 +156,10 @@ afterEach(() => {
   if (agentDir) {
     rmSync(agentDir, { recursive: true, force: true });
     agentDir = "";
+  }
+  if (projectDir) {
+    rmSync(projectDir, { recursive: true, force: true });
+    projectDir = "";
   }
   while (extraTempDirs.length > 0) {
     const dir = extraTempDirs.pop();
@@ -395,10 +419,110 @@ describe("registerFreehand enablement and policy", () => {
     registerFreehand(pi.api);
     await pi.emit("session_start");
 
-    const ctx = commandCtx(enablePermanent, true);
+    const ctx = commandCtx(enableGlobal, true);
     await pi.commands.freehand.handler("", ctx);
     expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("pi-freehand:"), "error");
     expect(pi.tools).toEqual([]);
+  });
+
+  it("activates registered codemode when enabled, restores it on disable and reload, and preserves already-active codemode", async () => {
+    const shell = platformShellTool();
+    const pi = fakePi([shell, "read", "edit", "write", "web_search"], [{ name: "codemode", exposure: "model-only" }]);
+    registerFreehand(pi.api);
+    await pi.emit("session_start", { type: "session_start", reason: "startup" });
+    expect(pi.activeTools).not.toContain("codemode");
+
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
+    expect(pi.activeTools).toEqual([shell, "web_search", "compact", "codemode"]);
+
+    pi.setActiveToolsDirect([shell, "read", "web_search"]);
+    await pi.emit("session_tree", { type: "session_tree", newLeafId: "leaf-1", oldLeafId: "leaf-2" });
+    expect(pi.activeTools).toEqual([shell, "web_search", "compact", "codemode"]);
+
+    await pi.commands.freehand.handler("", commandCtx(disableSession));
+    expect(pi.activeTools).toEqual(expect.arrayContaining([shell, "read", "edit", "write", "web_search"]));
+    expect(pi.activeTools).not.toContain("codemode");
+    expect(pi.activeTools).not.toContain("compact");
+
+    await pi.commands.freehand.handler("", commandCtx(enableSession));
+    expect(pi.activeTools).toContain("codemode");
+    await pi.emit("session_shutdown", { type: "session_shutdown", reason: "reload" });
+    expect(pi.activeTools).not.toContain("codemode");
+
+    const piPreActive = fakePi([shell, "read", "edit", "write", "codemode"]);
+    registerFreehand(piPreActive.api);
+    await piPreActive.emit("session_start", { type: "session_start", reason: "startup" });
+    await piPreActive.commands.freehand.handler("", commandCtx(enableSession));
+    expect(piPreActive.activeTools).toEqual([shell, "codemode", "compact"]);
+    await piPreActive.commands.freehand.handler("", commandCtx(disableSession));
+    expect(piPreActive.activeTools).toContain("codemode");
+
+    const piHidden = fakePi([shell, "read"], [{ name: "codemode", exposure: "hidden" }]);
+    registerFreehand(piHidden.api);
+    await piHidden.emit("session_start", { type: "session_start", reason: "startup" });
+    await piHidden.commands.freehand.handler("", commandCtx(enableSession));
+    expect(piHidden.activeTools).not.toContain("codemode");
+  });
+
+  it("supports per-folder ./.pi/settings.json enablement, overrides global settings, and respects project trust", async () => {
+    const shell = platformShellTool();
+    const folderSettings = projectSettingsPath(projectDir);
+    const pi = fakePi([shell, "read", "edit", "write"]);
+    registerFreehand(pi.api);
+    await pi.emit("session_start", { type: "session_start", reason: "startup" });
+
+    const folderOnCtx = commandCtx(enableFolder, true);
+    await pi.commands.freehand.handler("", folderOnCtx);
+    expect(folderOnCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("./.pi/settings.json"), "info");
+    expect(JSON.parse(readFileSync(folderSettings, "utf8"))).toEqual({ freehand: { enabled: true } });
+    expect(pi.activeTools).toEqual([shell, "compact"]);
+
+    const freshTrusted = fakePi([shell, "read", "edit", "write"]);
+    registerFreehand(freshTrusted.api);
+    await freshTrusted.emit(
+      "session_start",
+      { type: "session_start", reason: "startup" },
+      { cwd: projectDir, isProjectTrusted: () => true },
+    );
+    expect(freshTrusted.activeTools).toEqual([shell, "compact"]);
+
+    const freshUntrusted = fakePi([shell, "read", "edit", "write"]);
+    registerFreehand(freshUntrusted.api);
+    await freshUntrusted.emit(
+      "session_start",
+      { type: "session_start", reason: "startup" },
+      { cwd: projectDir, isProjectTrusted: () => false },
+    );
+    expect(freshUntrusted.setActiveToolsSpy).not.toHaveBeenCalled();
+    expect(freshUntrusted.activeTools).toEqual([shell, "read", "edit", "write"]);
+
+    writeFileSync(join(agentDir, "settings.json"), '{"freehand": {"enabled": true}}\n', "utf8");
+    const folderOffCtx = commandCtx(disableFolder, true);
+    await pi.commands.freehand.handler("", folderOffCtx);
+    expect(JSON.parse(readFileSync(folderSettings, "utf8"))).toEqual({ freehand: { enabled: false } });
+
+    const globalOnFolderOff = fakePi([shell, "read", "edit", "write"]);
+    registerFreehand(globalOnFolderOff.api);
+    await globalOnFolderOff.emit(
+      "session_start",
+      { type: "session_start", reason: "startup" },
+      { cwd: projectDir, isProjectTrusted: () => true },
+    );
+    expect(globalOnFolderOff.activeTools).toEqual([shell, "read", "edit", "write"]);
+    expect(globalOnFolderOff.activeTools).not.toContain("compact");
+
+    const otherFolder = mkdtempSync(join(tmpdir(), "pi-freehand-other-"));
+    extraTempDirs.push(otherFolder);
+    mkdirSync(join(otherFolder, ".pi"), { recursive: true });
+    writeFileSync(join(otherFolder, ".pi", "settings.json"), '{"compaction": {"keepRecentTokens": 1}}\n', "utf8");
+    const fallbackGlobal = fakePi([shell, "read", "edit", "write"]);
+    registerFreehand(fallbackGlobal.api);
+    await fallbackGlobal.emit(
+      "session_start",
+      { type: "session_start", reason: "startup" },
+      { cwd: otherFolder, isProjectTrusted: () => true },
+    );
+    expect(fallbackGlobal.activeTools).toEqual([shell, "compact"]);
   });
 
   it("handles /freehand cancellation, permanent enable/disable, and silences wired hooks after mid-session disable", async () => {
@@ -411,9 +535,9 @@ describe("registerFreehand enablement and policy", () => {
     expect(cancelCtx.ui.notify).not.toHaveBeenCalled();
     expect(pi.setActiveToolsSpy).not.toHaveBeenCalled();
 
-    const permOnCtx = commandCtx(enablePermanent, true);
+    const permOnCtx = commandCtx(enableGlobal, true);
     await pi.commands.freehand.handler("", permOnCtx);
-    expect(permOnCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("enabled permanently"), "info");
+    expect(permOnCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("enabled permanently globally"), "info");
     expect(pi.activeTools).toContain("compact");
 
     const shellEvent = {
@@ -450,9 +574,9 @@ describe("registerFreehand enablement and policy", () => {
     expect(activeStartResult?.message?.content).toContain("50 / 100 tokens");
 
     await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, shellCtx);
-    const permOffCtx = commandCtx(disablePermanent, true);
+    const permOffCtx = commandCtx(disableGlobal, true);
     await pi.commands.freehand.handler("", permOffCtx);
-    expect(permOffCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("disabled permanently"), "info");
+    expect(permOffCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("disabled permanently globally"), "info");
 
     expect(await pi.emit("tool_result", shellEvent, shellCtx)).toBeUndefined();
     const disabledOptions = {

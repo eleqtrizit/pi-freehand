@@ -1,10 +1,16 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { platformShellTool } from "../../src/shell.ts";
-import { EXTENSION_ENTRY, type FakeLlmServer, startFakeLlmServer, writeAgentConfig } from "./helpers.ts";
+import {
+  declaredToolNames,
+  EXTENSION_ENTRY,
+  type FakeLlmServer,
+  startFakeLlmServer,
+  writeAgentConfig,
+} from "./helpers.ts";
 
 const PI_CLI_ENTRY = resolve(
   process.cwd(),
@@ -147,5 +153,47 @@ describe("pi CLI subprocess E2E", () => {
     const sessionJsonl = readFileSync(sessionFile, "utf8");
     expect(sessionJsonl).toContain("CLI_E2E_MODEL_SUMMARY");
     expect(sessionJsonl).not.toContain("CLI_E2E_SECRET_PROMPT_DO_NOT_STORE");
+  }, 30_000);
+
+  it("enables from trusted ./.pi/settings.json and forces builtin:codemode active in real CLI runs", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "pi-freehand-cli-codemode-"));
+    tempDirs.push(rootDir);
+    const cwd = join(rootDir, "workspace");
+    const agentDir = join(rootDir, "agent");
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(join(cwd, ".pi", "settings.json"), '{"freehand": {"enabled": true}}\n', "utf8");
+
+    const llm = await startFakeLlmServer();
+    servers.push(llm);
+    writeAgentConfig(agentDir, llm.baseUrl, { freehandEnabled: false });
+    llm.enqueue({ type: "message", text: "CLI_CODEMODE_OK" });
+
+    const result = await runPiCli(
+      [
+        "--approve",
+        "-e",
+        "builtin:codemode",
+        "-e",
+        EXTENSION_ENTRY,
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "Confirm active tools",
+      ],
+      cwd,
+      {
+        ...process.env,
+        PI_CODING_AGENT_DIR: agentDir,
+      },
+    );
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain("CLI_CODEMODE_OK");
+    expect(llm.requests).toHaveLength(1);
+    expect(declaredToolNames(llm.requests[0])).toEqual([platformShellTool(), "compact", "codemode"]);
   }, 30_000);
 });

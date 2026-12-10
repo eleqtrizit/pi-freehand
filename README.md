@@ -12,9 +12,10 @@ pi install https://github.com/eleqtrizit/pi-freehand
 
 pi-freehand starts disabled. Run `/freehand` in a pi session and pick from the menu:
 
-- **Enable permanently** writes `{"freehand": {"enabled": true}}` to `~/.pi/agent/settings.json` and activates immediately.
-- **Enable for this session only** activates until the session ends.
-- The two **Disable** choices work the same way the other direction.
+- **Enable permanently for this folder (`./.pi/settings.json`)** writes `{"freehand": {"enabled": true}}` to the current folder's `.pi/settings.json` and activates immediately. Folder settings override global settings when the project is trusted.
+- **Enable temporarily for this session** activates until the next `session_start` without touching disk.
+- **Enable permanently globally (`~/.pi/agent/settings.json`)** writes `{"freehand": {"enabled": true}}` to `~/.pi/agent/settings.json` and activates immediately.
+- The matching **Disable** choices work the same way in the other direction.
 
 > **Warning:** Enabling pi-freehand disables pi's file tools. The model reads, edits, and searches files through the shell instead. Everything else stays as pi configures it. Disable it again with `/freehand` to restore the normal loadout.
 
@@ -27,6 +28,7 @@ Available after enabling with `/freehand`:
 | `bash`                                                 | The one shell tool on macOS and Linux; model-set timeouts, per-result status line                                         |
 | `powershell`                                           | The one shell tool on Windows, in bash's place: only one of the two shells is ever active                                 |
 | `compact`                                              | Model-authored compaction                                                                                                 |
+| `codemode`                                             | Activated automatically when registered (built-in in pi CLI); deactivated on disable if pi-freehand activated it          |
 | MCP and other-extension tools (for example web search) | Stay active, including ones you install later                                                                             |
 | Your AGENTS.md guidance                                | Stays in the system prompt's project context                                                                              |
 | Skills                                                 | Stays listed and invocable on macOS and Linux (on Windows, pi 1.8.0 omits `<skills>` when `read` and `bash` are disabled) |

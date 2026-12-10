@@ -14,20 +14,47 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
-const ENABLE_LABEL = "Enable permanently (global settings.json)";
-const ENABLE_SESSION_LABEL = "Enable for this session only";
-const DISABLE_LABEL = "Disable permanently (global settings.json)";
-const DISABLE_SESSION_LABEL = "Disable for this session only";
+const ENABLE_FOLDER_LABEL = "Enable permanently for this folder (./.pi/settings.json)";
+const ENABLE_SESSION_LABEL = "Enable temporarily for this session";
+const ENABLE_GLOBAL_LABEL = "Enable permanently globally (~/.pi/agent/settings.json)";
+const DISABLE_FOLDER_LABEL = "Disable permanently for this folder (./.pi/settings.json)";
+const DISABLE_SESSION_LABEL = "Disable temporarily for this session";
+const DISABLE_GLOBAL_LABEL = "Disable permanently globally (~/.pi/agent/settings.json)";
+
+interface EnablementSettingsOptions {
+  globalPath?: string;
+  projectPath?: string;
+  cwd?: string;
+  projectTrusted?: boolean;
+}
 
 export interface EnablementState {
-  initFromSettings(path?: string): void;
+  initFromSettings(options?: EnablementSettingsOptions): void;
   isFreehandEnabled(): boolean;
-  applyMenuChoice(choice: string, settingsPath?: string): { message: string } | undefined;
-  resetSessionState(settingsPath?: string): void;
+  applyMenuChoice(choice: string, options?: EnablementSettingsOptions): { message: string } | undefined;
+  resetSessionState(options?: EnablementSettingsOptions): void;
 }
 
 function globalSettingsPath(): string {
   return join(getAgentDir(), "settings.json");
+}
+
+export function projectSettingsPath(cwd: string): string {
+  return join(cwd, ".pi", "settings.json");
+}
+
+function resolveGlobalPath(options?: EnablementSettingsOptions): string {
+  return options?.globalPath ?? globalSettingsPath();
+}
+
+function resolveProjectPath(options?: EnablementSettingsOptions): string | undefined {
+  if (options?.projectPath !== undefined) {
+    return options.projectPath;
+  }
+  if (options?.cwd !== undefined) {
+    return projectSettingsPath(options.cwd);
+  }
+  return undefined;
 }
 
 function stripBom(raw: string): string {
@@ -100,13 +127,31 @@ function writeFileAtomically(path: string, content: string): void {
   }
 }
 
-export function readEnabledFromSettings(path: string = globalSettingsPath()): boolean {
+function readEnabledFlagFromSettings(path: string): boolean | undefined {
   try {
     const parsed = JSON.parse(stripBom(readFileSync(path, "utf8"))) as { freehand?: { enabled?: unknown } };
-    return isPlainObject(parsed) && isPlainObject(parsed.freehand) && parsed.freehand.enabled === true;
+    if (isPlainObject(parsed) && isPlainObject(parsed.freehand) && typeof parsed.freehand.enabled === "boolean") {
+      return parsed.freehand.enabled;
+    }
+    return undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function readEnabledFromSettings(path: string = globalSettingsPath()): boolean {
+  return readEnabledFlagFromSettings(path) === true;
+}
+
+function resolveEnabledFromSettings(options?: EnablementSettingsOptions): boolean {
+  const projectPath = resolveProjectPath(options);
+  if (projectPath !== undefined && options?.projectTrusted !== false) {
+    const projectValue = readEnabledFlagFromSettings(projectPath);
+    if (projectValue !== undefined) {
+      return projectValue;
+    }
+  }
+  return readEnabledFlagFromSettings(resolveGlobalPath(options)) === true;
 }
 
 export function writeEnabledToSettings(enabled: boolean, path: string = globalSettingsPath()): void {
@@ -117,7 +162,14 @@ export function writeEnabledToSettings(enabled: boolean, path: string = globalSe
 }
 
 export function menuOptions(): string[] {
-  return [ENABLE_LABEL, ENABLE_SESSION_LABEL, DISABLE_LABEL, DISABLE_SESSION_LABEL];
+  return [
+    ENABLE_FOLDER_LABEL,
+    ENABLE_SESSION_LABEL,
+    ENABLE_GLOBAL_LABEL,
+    DISABLE_FOLDER_LABEL,
+    DISABLE_SESSION_LABEL,
+    DISABLE_GLOBAL_LABEL,
+  ];
 }
 
 export function createEnablementState(): EnablementState {
@@ -125,8 +177,8 @@ export function createEnablementState(): EnablementState {
   let sessionOverride: boolean | null = null;
 
   return {
-    initFromSettings(path: string = globalSettingsPath()): void {
-      settingsEnabled = readEnabledFromSettings(path);
+    initFromSettings(options?: EnablementSettingsOptions): void {
+      settingsEnabled = resolveEnabledFromSettings(options);
       sessionOverride = null;
     },
 
@@ -134,33 +186,57 @@ export function createEnablementState(): EnablementState {
       return sessionOverride ?? settingsEnabled;
     },
 
-    applyMenuChoice(choice: string, settingsPath: string = globalSettingsPath()): { message: string } | undefined {
+    applyMenuChoice(choice: string, options?: EnablementSettingsOptions): { message: string } | undefined {
+      const untrustedSuffix =
+        options?.projectTrusted === false
+          ? " Trust this project for it to apply automatically on future sessions."
+          : "";
       switch (choice) {
-        case ENABLE_LABEL:
-          writeEnabledToSettings(true, settingsPath);
+        case ENABLE_FOLDER_LABEL: {
+          const target = resolveProjectPath(options) ?? projectSettingsPath(process.cwd());
+          writeEnabledToSettings(true, target);
           settingsEnabled = true;
           sessionOverride = true;
           return {
-            message: "pi-freehand enabled permanently (written to global settings.json).",
+            message: `pi-freehand enabled permanently for this folder (written to ./.pi/settings.json).${untrustedSuffix}`,
           };
+        }
         case ENABLE_SESSION_LABEL:
           sessionOverride = true;
-          return { message: "pi-freehand enabled for this session only." };
-        case DISABLE_LABEL:
-          writeEnabledToSettings(false, settingsPath);
+          return { message: "pi-freehand enabled temporarily for this session." };
+        case ENABLE_GLOBAL_LABEL:
+          writeEnabledToSettings(true, resolveGlobalPath(options));
+          settingsEnabled = true;
+          sessionOverride = true;
+          return {
+            message: "pi-freehand enabled permanently globally (written to ~/.pi/agent/settings.json).",
+          };
+        case DISABLE_FOLDER_LABEL: {
+          const target = resolveProjectPath(options) ?? projectSettingsPath(process.cwd());
+          writeEnabledToSettings(false, target);
           settingsEnabled = false;
           sessionOverride = false;
-          return { message: "pi-freehand disabled permanently (written to global settings.json)." };
+          return {
+            message: `pi-freehand disabled permanently for this folder (written to ./.pi/settings.json).${untrustedSuffix}`,
+          };
+        }
         case DISABLE_SESSION_LABEL:
           sessionOverride = false;
-          return { message: "pi-freehand disabled for this session only." };
+          return { message: "pi-freehand disabled temporarily for this session." };
+        case DISABLE_GLOBAL_LABEL:
+          writeEnabledToSettings(false, resolveGlobalPath(options));
+          settingsEnabled = false;
+          sessionOverride = false;
+          return {
+            message: "pi-freehand disabled permanently globally (written to ~/.pi/agent/settings.json).",
+          };
         default:
           return undefined;
       }
     },
 
-    resetSessionState(settingsPath: string = globalSettingsPath()): void {
-      settingsEnabled = readEnabledFromSettings(settingsPath);
+    resetSessionState(options?: EnablementSettingsOptions): void {
+      settingsEnabled = resolveEnabledFromSettings(options);
       sessionOverride = null;
     },
   };
